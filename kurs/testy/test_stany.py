@@ -93,10 +93,16 @@ def test_publikacja_w_przyszlosci_blokuje_link(client, github, przydzial):
 def test_publikacja_z_formularza(zestaw, grupa):
     teraz = timezone.now()
 
-    def formularz(publikacja, termin="2026-12-01T10:00"):
+    # Terminy wzgledem chwili obecnej (stale daty przestaja dzialac, gdy mina)
+    def data(dni):
+        return timezone.localtime(teraz + timedelta(days=dni)).strftime("%Y-%m-%dT%H:%M")
+
+    termin, ostateczny = data(10), data(17)
+
+    def formularz(publikacja):
         return FormularzPrzydzialu(data={
             "grupa": grupa.pk, "publikacja": publikacja, "termin_miekki": termin,
-            "termin_twardy": "2026-12-08T10:00", "otwarty": "on",
+            "termin_twardy": ostateczny, "otwarty": "on",
         }, zestaw=zestaw)
 
     f = formularz("")
@@ -108,8 +114,8 @@ def test_publikacja_z_formularza(zestaw, grupa):
     f = formularz(jutro)
     assert f.is_valid() and f.save().publikacja > teraz
     f = FormularzPrzydzialu(data={
-        "grupa": Grupa.objects.create(kurs=zestaw.kurs, nazwa="Grupa 5", skrot="g5").pk, "publikacja": "2026-12-05T10:00",
-        "termin_miekki": "2026-12-01T10:00", "termin_twardy": "2026-12-08T10:00",
+        "grupa": Grupa.objects.create(kurs=zestaw.kurs, nazwa="Grupa 5", skrot="g5").pk, "publikacja": data(14),
+        "termin_miekki": termin, "termin_twardy": ostateczny,
     }, zestaw=zestaw)
     assert not f.is_valid() and "publikacja" in f.errors
 

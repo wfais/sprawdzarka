@@ -2,7 +2,9 @@
 oraz model demonstracyjny.
 
 Model identyfikowany jest napisem dostawca:nazwa, np. anthropic:claude-sonnet-5-5, google:gemini-3.5-flash
-albo openrouter:anthropic/claude-sonnet-5-5. Lista dostepnych modeli: OCENIAJACE_MODELE w pliku .env.
+albo openrouter:anthropic/claude-sonnet-5-5. Opcjonalny poziom rozumowania po znaku @, np.
+anthropic:claude-opus-5-5@xhigh albo openai:gpt-5.6-sol@xhigh (Anthropic: output_config.effort, OpenAI i xAI:
+reasoning_effort, OpenRouter: reasoning.effort). Lista dostepnych modeli: OCENIAJACE_MODELE w pliku .env.
 """
 from __future__ import annotations
 
@@ -18,7 +20,11 @@ import requests
 from django.conf import settings
 
 DOSTAWCY = ("anthropic", "openai", "xai", "google", "openrouter", "demo")
-LIMIT_CZASU = 300
+# Poziomy rozumowania; to, ktore przyjmuje dany model, sprawdza API dostawcy
+POZIOMY = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+# Wysokie poziomy rozumowania zuzywaja duzo tokenow (licza sie do limitu odpowiedzi) i trwaja dluzej
+WYSOKIE_POZIOMY = ("high", "xhigh", "max")
+LIMIT_CZASU = 600
 
 
 class BladModelu(Exception):
@@ -29,18 +35,25 @@ class BladModelu(Exception):
 class Model:
     dostawca: str
     nazwa: str
+    poziom: str = ""   # poziom rozumowania (effort), pusty: domyslny modelu
 
     @property
     def identyfikator(self) -> str:
-        return f"{self.dostawca}:{self.nazwa}"
+        return f"{self.dostawca}:{self.nazwa}" + (f"@{self.poziom}" if self.poziom else "")
 
     @classmethod
     def z_napisu(cls, napis: str) -> "Model":
-        dostawca, _, nazwa = napis.strip().partition(":")
+        dostawca, _, reszta = napis.strip().partition(":")
         dostawca = dostawca.strip().lower()
-        if dostawca not in DOSTAWCY or not nazwa.strip():
+        nazwa, _, poziom = reszta.partition("@")
+        nazwa, poziom = nazwa.strip(), poziom.strip().lower()
+        if dostawca not in DOSTAWCY or not nazwa:
             raise BladModelu(f"Niepoprawny model: {napis!r} (oczekiwano dostawca:nazwa, dostawcy: {', '.join(DOSTAWCY)})")
-        return cls(dostawca, nazwa.strip())
+        if poziom and poziom not in POZIOMY:
+            raise BladModelu(f"Niepoprawny poziom rozumowania w {napis!r} (dozwolone: {', '.join(POZIOMY)})")
+        if poziom and dostawca in ("google", "demo"):
+            raise BladModelu(f"Poziom rozumowania nie jest obsługiwany dla dostawcy {dostawca}: {napis!r}")
+        return cls(dostawca, nazwa, poziom)
 
     @property
     def klucz(self) -> str:
@@ -113,20 +126,14 @@ def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = N
     if not model.skonfigurowany:
         raise BladModelu(f"Brak klucza API dla dostawcy {model.dostawca}.")
     max_tokeny = max_tokeny or settings.SPRAWDZARKA_LIMIT_ODPOWIEDZI
+    if model.poziom in WYSOKIE_POZIOMY:
+        # Rozumowanie liczy sie do limitu odpowiedzi: przy wysokich poziomach potrzeba duzo miejsca
+        max_tokeny = max(max_tokeny, settings.SPRAWDZARKA_LIMIT_ODPOWIEDZI_ROZUMOWANIE)
     start = time.monotonic()
     if model.dostawca == "demo":
         raise BladModelu("Model demonstracyjny nie odpowiada na dowolne polecenia.")
     if model.dostawca == "anthropic":
-        dane = _wyslij(
-            settings.ANTHROPIC_API_URL,
-            {"x-api-key": model.klucz, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-            {"model": model.nazwa, "max_tokens": max_tokeny, "temperature": 0, "system": system,
-             "messages": [{"role": "user", "content": tresc}]},
-        )
-        tekst = "".join(b.get("text", "") for b in dane.get("content", []) if b.get("type") == "text")
-        uzycie = dane.get("usage", {})
-        return Odpowiedz(tekst, uzycie.get("input_tokens", 0), uzycie.get("output_tokens", 0),
-                         time.monotonic() - start)
+        return _zapytaj_anthropic(model, system, tresc, max_tokeny, start)
     if model.dostawca == "google":
         return _zapytaj_gemini(model, system, tresc, max_tokeny, start)
 
@@ -144,6 +151,11 @@ def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = N
     else:
         zapytanie["max_tokens"] = max_tokeny
         zapytanie["temperature"] = 0
+    if model.poziom:
+        if model.dostawca == "openrouter":
+            zapytanie["reasoning"] = {"effort": model.poziom}
+        else:
+            zapytanie["reasoning_effort"] = model.poziom
     if model.dostawca == "openrouter":
         naglowki["X-Title"] = "Sprawdzarka"
         naglowki["HTTP-Referer"] = settings.PUBLICZNY_ADRES
@@ -157,6 +169,32 @@ def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = N
     uzycie = dane.get("usage", {}) or {}
     return Odpowiedz(tekst, uzycie.get("prompt_tokens", 0), uzycie.get("completion_tokens", 0),
                      time.monotonic() - start)
+
+
+def _zapytaj_anthropic(model: Model, system: str, tresc: str, max_tokeny: int, start: float) -> Odpowiedz:
+    """Anthropic Messages API. Poziom rozumowania: output_config.effort. Nowsze modele (np. Opus 5.5) zawsze
+    rozumuja i nie przyjmuja temperature: przy poziomie nie wysylamy jej wcale, a bez poziomu wysylamy 0
+    i ponawiamy bez niej, gdy API ja odrzuci."""
+    naglowki = {"x-api-key": model.klucz, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+    zapytanie = {"model": model.nazwa, "max_tokens": max_tokeny, "system": system,
+                 "messages": [{"role": "user", "content": tresc}]}
+    if model.poziom:
+        zapytanie["output_config"] = {"effort": model.poziom}
+    else:
+        zapytanie["temperature"] = 0
+    try:
+        dane = _wyslij(settings.ANTHROPIC_API_URL, naglowki, zapytanie)
+    except BladModelu as blad:
+        if "temperature" not in zapytanie or "temperature" not in str(blad):
+            raise
+        zapytanie.pop("temperature")
+        dane = _wyslij(settings.ANTHROPIC_API_URL, naglowki, zapytanie)
+    tekst = "".join(b.get("text", "") for b in dane.get("content", []) if b.get("type") == "text")
+    if not tekst.strip() and dane.get("stop_reason") == "max_tokens":
+        raise BladModelu("Model wyczerpał limit odpowiedzi na rozumowanie (zwiększ SPRAWDZARKA_LIMIT_ODPOWIEDZI "
+                         "albo SPRAWDZARKA_LIMIT_ODPOWIEDZI_ROZUMOWANIE w pliku .env).")
+    uzycie = dane.get("usage", {})
+    return Odpowiedz(tekst, uzycie.get("input_tokens", 0), uzycie.get("output_tokens", 0), time.monotonic() - start)
 
 
 def _zapytaj_gemini(model: Model, system: str, tresc: str, max_tokeny: int, start: float) -> Odpowiedz:

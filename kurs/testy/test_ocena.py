@@ -527,3 +527,64 @@ def test_komentarz_gdy_kodu_nie_da_sie_wczytac():
     assert ocena._komentarz_testow(zadanie) == (
         "Testy nie mogly sie uruchomic, bo kodu nie da sie wczytac: "
         "SyntaxError: invalid syntax (ZADANIE1/zadanie1.py, linia 5).")
+
+
+def test_poziom_rozumowania_w_identyfikatorze():
+    m = oceniacze.Model.z_napisu(" OpenAI:gpt-5.6-sol@XHigh ")
+    assert (m.dostawca, m.nazwa, m.poziom) == ("openai", "gpt-5.6-sol", "xhigh")
+    assert m.identyfikator == "openai:gpt-5.6-sol@xhigh"
+    assert oceniacze.Model.z_napisu("xai:grok-4.7").identyfikator == "xai:grok-4.7"
+    assert oceniacze.Model.z_napisu("openrouter:anthropic/claude-opus-5-5@high").nazwa == "anthropic/claude-opus-5-5"
+    with pytest.raises(oceniacze.BladModelu, match="poziom"):
+        oceniacze.Model.z_napisu("anthropic:claude-opus-5-5@extra")
+    with pytest.raises(oceniacze.BladModelu, match="google"):
+        oceniacze.Model.z_napisu("google:gemini-x@high")
+    assert ocena.etykieta_modelu("anthropic:claude-opus-5-5@xhigh") == "claude-opus-5-5 (xhigh)"
+    assert ocena.etykieta_modelu("openrouter:openai/gpt-5.5") == "gpt-5.5"
+
+
+@responses.activate
+def test_poziom_rozumowania_w_zapytaniach(settings):
+    settings.ANTHROPIC_API_KEY = settings.OPENAI_API_KEY = settings.XAI_API_KEY = settings.OPENROUTER_API_KEY = "k"
+    settings.SPRAWDZARKA_LIMIT_ODPOWIEDZI = 8000
+    settings.SPRAWDZARKA_LIMIT_ODPOWIEDZI_ROZUMOWANIE = 32000
+    responses.post("https://api.anthropic.com/v1/messages", json={
+        "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": '{"ok": true}'}],
+        "usage": {"input_tokens": 5, "output_tokens": 300}})
+    czat = {"choices": [{"message": {"content": '{"ok": true}'}}], "usage": {"prompt_tokens": 7, "completion_tokens": 2}}
+    for url in ("https://api.openai.com/v1/chat/completions", "https://api.x.ai/v1/chat/completions",
+                "https://openrouter.ai/api/v1/chat/completions"):
+        responses.post(url, json=czat)
+    a = oceniacze.zapytaj(oceniacze.Model.z_napisu("anthropic:claude-opus-5-5@xhigh"), "sys", "tresc")
+    oceniacze.zapytaj(oceniacze.Model.z_napisu("openai:gpt-5.6-sol@xhigh"), "sys", "tresc")
+    oceniacze.zapytaj(oceniacze.Model.z_napisu("xai:grok-4.7@low"), "sys", "tresc")
+    oceniacze.zapytaj(oceniacze.Model.z_napisu("openrouter:openai/gpt-5.5@medium"), "sys", "tresc")
+    assert a.tekst == '{"ok": true}'   # bloki rozumowania pomijane
+    wa, wo, wx, wr = (json.loads(c.request.body) for c in responses.calls)
+    # Anthropic: effort w output_config, bez temperature, limit podniesiony dla wysokiego poziomu
+    assert wa["output_config"] == {"effort": "xhigh"} and "temperature" not in wa and wa["max_tokens"] == 32000
+    assert wo["reasoning_effort"] == "xhigh" and wo["max_completion_tokens"] == 32000
+    assert wx["reasoning_effort"] == "low" and wx["max_tokens"] == 8000   # niski poziom: zwykly limit
+    assert wr["reasoning"] == {"effort": "medium"} and "reasoning_effort" not in wr
+
+
+@responses.activate
+def test_anthropic_bez_temperature_gdy_model_jej_nie_przyjmuje(settings):
+    settings.ANTHROPIC_API_KEY = "k"
+    url = "https://api.anthropic.com/v1/messages"
+    responses.post(url, status=400, json={"type": "error", "error": {
+        "type": "invalid_request_error", "message": "`temperature` is deprecated for this model."}})
+    responses.post(url, json={"content": [{"type": "text", "text": '{"ok": true}'}], "usage": {}})
+    odp = oceniacze.zapytaj(oceniacze.Model.z_napisu("anthropic:claude-opus-5-5"), "sys", "tresc")
+    assert odp.tekst == '{"ok": true}'
+    pierwsze, drugie = (json.loads(c.request.body) for c in responses.calls)
+    assert pierwsze["temperature"] == 0 and "temperature" not in drugie
+
+
+@responses.activate
+def test_anthropic_wyczerpany_limit_na_rozumowanie(settings):
+    settings.ANTHROPIC_API_KEY = "k"
+    responses.post("https://api.anthropic.com/v1/messages", json={
+        "content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens", "usage": {}})
+    with pytest.raises(oceniacze.BladModelu, match="limit odpowiedzi"):
+        oceniacze.zapytaj(oceniacze.Model.z_napisu("anthropic:claude-opus-5-5@max"), "sys", "tresc")

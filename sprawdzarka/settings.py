@@ -215,6 +215,8 @@ XAI_API_URL = _env("XAI_API_URL", "https://api.x.ai/v1/chat/completions")
 OPENROUTER_API_URL = _env("OPENROUTER_API_URL", "https://openrouter.ai/api/v1/chat/completions")
 GEMINI_API_URL = _env("GEMINI_API_URL", "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent")
 SPRAWDZARKA_LIMIT_ODPOWIEDZI = int(_env("SPRAWDZARKA_LIMIT_ODPOWIEDZI", "8000"))
+# Limit odpowiedzi dla modeli z wysokim poziomem rozumowania (@high, @xhigh, @max): rozumowanie liczy sie do limitu
+SPRAWDZARKA_LIMIT_ODPOWIEDZI_ROZUMOWANIE = int(_env("SPRAWDZARKA_LIMIT_ODPOWIEDZI_ROZUMOWANIE", "32000"))
 SPRAWDZARKA_LIMIT_KODU = int(_env("SPRAWDZARKA_LIMIT_KODU", "150000"))
 
 # Punkty przyznawane z dokladnoscia do kroku; spor, gdy rozrzut ocen przekracza tolerancje
