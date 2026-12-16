@@ -27,8 +27,9 @@ def modele(settings, monkeypatch):
     settings.OPENAI_API_KEY = "klucz-b"
     polecenia = []
 
-    def zapytaj(model, system, tresc, max_tokeny=None):
-        polecenia.append((model.identyfikator, tresc))
+    def zapytaj(model, system, tresc, max_tokeny=None, wspolne=""):
+        # (model, cale polecenie, czesc wspolna, czesc studenta)
+        polecenia.append((model.identyfikator, wspolne + "\n\n" + tresc, wspolne, tresc))
         druga = "Druga runda" in tresc
         if model.nazwa == "model-a":
             punkty = {"ZADANIE2": 0.5} if druga else {"ZADANIE1": 0.5, "ZADANIE2": 1.0}
@@ -88,11 +89,21 @@ def test_pelna_ocena_z_druga_runda(zgloszenie, modele):
     # Komentarz bez polskich znakow i dlugich myslnikow
     assert "ZADANIE1: komentarz ZADANIE1 - ae" in ewaluacja.komentarz
     # Polecenie zawiera kod studenta z numerami linii, a nie zawiera testow prowadzacego
-    pierwsze = modele[0][1]
+    _, pierwsze, wspolne, studenta = modele[0]
     assert "<<<PLIK ZADANIE1/main.py" in pierwsze
-    assert "   2|     return a + b if a > 0 else 0" in pierwsze
     assert "test_ujemne" in pierwsze  # informacja o niezaliczonym tescie
     assert "def test_dodatnie" not in pierwsze
+    # Czesc wspolna: kryteria i pelny stan startowy (z README), bez kodu studenta; ta sama dla obu modeli i rund
+    assert "suma dwoch liczb" in wspolne
+    assert "<<<START ZADANIE1/main.py>>>" in wspolne and "   2|     pass" in wspolne
+    assert "<<<START README.md>>>" in wspolne and "<<<START ZADANIE2/gra.py>>>" in wspolne
+    assert "return a + b" not in wspolne and "test_ujemne" not in wspolne
+    assert {p[2] for p in modele} == {wspolne}
+    # Czesc studenta: linie dopisane lub zmienione przez studenta oznaczone znakiem +
+    assert "   1 | def suma(a, b):" in studenta
+    assert "   2+|     return a + b if a > 0 else 0" in studenta
+    assert "<<<START" not in studenta and "Druga runda" not in studenta
+    assert any("Druga runda" in p[3] for p in modele[2:])
 
 
 @pytest.mark.django_db
@@ -177,10 +188,10 @@ def test_modele_demonstracyjne(zgloszenie, settings):
 def test_blad_jednego_modelu_nie_przerywa_oceny(zgloszenie, modele, monkeypatch):
     poprzedni = oceniacze.zapytaj
 
-    def zapytaj(model, system, tresc, max_tokeny=None):
+    def zapytaj(model, system, tresc, max_tokeny=None, wspolne=""):
         if model.nazwa == "model-b":
             raise oceniacze.BladModelu("HTTP 500")
-        return poprzedni(model, system, tresc, max_tokeny)
+        return poprzedni(model, system, tresc, max_tokeny, wspolne)
 
     monkeypatch.setattr(oceniacze, "zapytaj", zapytaj)
     ewaluacja = ocen(zgloszenie)
@@ -262,7 +273,7 @@ def test_propozycja_zadan_z_tresci(zgloszenie, modele, monkeypatch, client, prow
     zestaw.tresc_tekst = "Zadanie 1 (2 pkt): suma. Zadanie 2 (3 pkt): gra."
     zestaw.save()
 
-    def zapytaj(model, system, tresc, max_tokeny=None):
+    def zapytaj(model, system, tresc, max_tokeny=None, wspolne=""):
         assert "ZADANIE1/tests/test_main.py" in tresc
         return oceniacze.Odpowiedz(json.dumps({"zadania": [
             {"kod": "ZADANIE1", "katalog": "ZADANIE1/", "punkty": 2, "kryteria": "suma", "tryb": "testy_modele"},
@@ -614,3 +625,51 @@ def test_openai_wyczerpany_limit_na_rozumowanie(settings):
         "output": [{"type": "reasoning", "summary": []}], "usage": {}})
     with pytest.raises(oceniacze.BladModelu, match="limit odpowiedzi"):
         oceniacze.zapytaj(oceniacze.Model.z_napisu("openai:gpt-6.2-sol@xhigh+pro"), "sys", "tresc")
+
+
+def test_oznaczanie_linii_studenta():
+    startowa = "def f(x):\n    pass\n\n\ndef g():\n    return 1\n"
+    obecna = "import math\ndef f(x):\n    return math.sqrt(x)\n\n\ndef g():\n    return 1\n"
+    oznaczone, usuniete = ocena.zmiany_linii(startowa, obecna)
+    assert oznaczone == {1, 3} and usuniete == 0
+    oznaczone, usuniete = ocena.zmiany_linii(startowa, "def f(x):\n    pass\n")
+    assert oznaczone == set() and usuniete == 4
+
+
+@responses.activate
+def test_pamiec_podreczna_dostawcow(settings):
+    settings.ANTHROPIC_API_KEY = "ka"
+    settings.OPENAI_API_KEY = "ko"
+    settings.XAI_API_KEY = "kx"
+    responses.post("https://api.anthropic.com/v1/messages", json={
+        "content": [{"type": "text", "text": "{}"}],
+        "usage": {"input_tokens": 40, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 8800,
+                  "output_tokens": 9}})
+    responses.post("https://api.openai.com/v1/responses", json={
+        **ODPOWIEDZ_OPENAI, "usage": {"input_tokens": 9000, "output_tokens": 2,
+                                      "input_tokens_details": {"cached_tokens": 8700}}})
+    responses.post("https://api.x.ai/v1/chat/completions", json={
+        "choices": [{"message": {"content": "{}"}}],
+        "usage": {"prompt_tokens": 7900, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 7808}}})
+    a = oceniacze.zapytaj(oceniacze.Model.z_napisu("anthropic:claude-opus-5-5@xhigh"), "sys", "praca", wspolne="wsp")
+    o = oceniacze.zapytaj(oceniacze.Model.z_napisu("openai:gpt-6.2-sol@xhigh+pro"), "sys", "praca", wspolne="wsp")
+    x = oceniacze.zapytaj(oceniacze.Model.z_napisu("xai:grok-4.7"), "sys", "praca", wspolne="wsp")
+    # Tokeny wejscia razem z odczytanymi z pamieci; osobno ile z pamieci
+    assert (a.tokeny_we, a.tokeny_we_pamiec) == (8840, 8800)
+    assert (o.tokeny_we, o.tokeny_we_pamiec) == (9000, 8700)
+    assert (x.tokeny_we, x.tokeny_we_pamiec) == (7900, 7808)
+    klucz = oceniacze.klucz_pamieci("sys", "wsp")
+    wyslane_a = json.loads(responses.calls[0].request.body)
+    assert wyslane_a["messages"][0]["content"] == [
+        {"type": "text", "text": "wsp", "cache_control": {"type": "ephemeral"}}, {"type": "text", "text": "praca"}]
+    wyslane_o = json.loads(responses.calls[1].request.body)
+    assert wyslane_o["input"][1]["content"] == [
+        {"type": "input_text", "text": "wsp", "prompt_cache_breakpoint": {"mode": "explicit"}},
+        {"type": "input_text", "text": "praca"}]
+    assert wyslane_o["prompt_cache_key"] == klucz and wyslane_o["prompt_cache_options"] == {"mode": "explicit"}
+    wyslane_x = json.loads(responses.calls[2].request.body)
+    assert wyslane_x["messages"][1]["content"] == "wsp\n\npraca"
+    assert responses.calls[2].request.headers["x-grok-conv-id"] == klucz
+    # Bez czesci wspolnej zapytania wygladaja jak dawniej
+    oceniacze.zapytaj(oceniacze.Model.z_napisu("xai:grok-4.7"), "sys", "praca")
+    assert "x-grok-conv-id" not in responses.calls[3].request.headers

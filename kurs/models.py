@@ -650,6 +650,8 @@ class Ewaluacja(models.Model):
     automatycznie = models.BooleanField(default=False)
     tokeny_we = models.PositiveIntegerField(default=0)
     tokeny_wy = models.PositiveIntegerField(default=0)
+    # czesc tokenow wejscia odczytana z pamieci podrecznej dostawcy (tansza)
+    tokeny_we_pamiec = models.PositiveIntegerField(default=0)
     utworzono = models.DateTimeField(auto_now_add=True)
     zakonczono = models.DateTimeField(null=True, blank=True)
 
@@ -697,6 +699,8 @@ class OpiniaModelu(models.Model):
     surowa = models.TextField(blank=True)
     tokeny_we = models.PositiveIntegerField(default=0)
     tokeny_wy = models.PositiveIntegerField(default=0)
+    # czesc tokenow wejscia odczytana z pamieci podrecznej dostawcy (tansza)
+    tokeny_we_pamiec = models.PositiveIntegerField(default=0)
     czas_s = models.FloatField(default=0)
 
     class Meta:
