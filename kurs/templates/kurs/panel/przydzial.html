@@ -96,6 +96,7 @@
         {% elif e.sporna %}<span class="znacznik zolty" title="modele się różnią, wymaga Twojej decyzji">sporna {{ e.suma|floatformat:"-2" }}</span>
         {% else %}<span class="znacznik zielony" title="modele zgodne">{{ e.suma|floatformat:"-2" }} pkt</span>{% endif %}
         {% if z.ocena_nieaktualna %}<div class="male slabe" title="student zmienił oceniany stan albo zmieniono zadania lub modele; kliknij Oceń">nieaktualna</div>{% endif %}
+      {% elif z.bez_kodu %}<span class="znacznik szary" title="Nie oddano kodu do terminu ostatecznego. Zbiorcza wysyłka zamknie pull request z wynikiem 0 pkt i komentarzem o braku rozwiązania.">brak kodu, 0 pkt</span>
       {% else %}<span class="slabe male">brak</span>{% endif %}{% endwith %}</td>
       <td class="liczba">{% with m=z.mnoznik_biezacy %}{% if m is not None %}{% if z.mnoznik is not None %}<strong title="Twoja decyzja">{{ m|floatformat:"-2" }}</strong>{% else %}<span title="wynika z terminów">{{ m|floatformat:"-2" }}</span>{% endif %}{% endif %}{% endwith %}</td>
       <td class="liczba">{% if z.oceniona and z.wynik is not None %}<strong>{{ z.wynik|floatformat:"-2" }}</strong>{% else %}<span class="slabe">-</span>{% endif %}</td>

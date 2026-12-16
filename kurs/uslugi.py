@@ -743,6 +743,28 @@ def zamknij_z_ocena(zgloszenie: Zgloszenie, punkty: Decimal, mnoznik: Decimal, k
     return przypiete
 
 
+KOMENTARZ_BEZ_KODU = "Brak rozwiazania: do terminu ostatecznego w repozytorium nie pojawil sie zaden kod. 0 pkt."
+
+
+def bez_kodu_do_zamkniecia(zgloszenie: Zgloszenie) -> bool:
+    """Student zaakceptowal zestaw, ale do terminu ostatecznego nie oddal kodu: mozna zamknac z wynikiem 0."""
+    return (zgloszenie.status == Zgloszenie.Status.GOTOWE and not zgloszenie.sha_oceniany
+            and not zgloszenie.pr_zamkniety and timezone.now() > zgloszenie.termin_twardy)
+
+
+def zamknij_bez_kodu(zgloszenie: Zgloszenie) -> Optional[str]:
+    """Zamyka pull request pracy bez kodu z wynikiem 0 i stalym komentarzem. Zwraca None albo powod pominiecia."""
+    zgloszenie.refresh_from_db()
+    if zgloszenie.pr_zamkniety:
+        return "ocena już wysłana"
+    if zgloszenie.sha_oceniany:
+        return "student oddał kod, potrzebna ocena automatyczna"
+    if not bez_kodu_do_zamkniecia(zgloszenie):
+        return "termin ostateczny jeszcze nie minął"
+    zamknij_z_ocena(zgloszenie, Decimal(0), Decimal(1), KOMENTARZ_BEZ_KODU)
+    return None
+
+
 def ponow_zaproszenie(zgloszenie: Zgloszenie) -> None:
     """Ponowne zaproszenie (zaproszenia wygasaja po 7 dniach); dla wspolpracownika nic nie zmienia."""
     if _w_poligonie(zgloszenie):
