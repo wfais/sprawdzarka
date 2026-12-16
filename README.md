@@ -146,6 +146,8 @@ Gałąź `feedback` jest chroniona regułą repozytorium, więc student nie scal
    jak często modele zgadzają się z Twoimi decyzjami.
 7. Ocena może ruszać sama po terminie ostatecznym (ustawienie zestawu w grupie), ale **nic nie trafia do studenta bez Twojej
    decyzji**: ocenę wysyłasz z karty studenta albo zbiorczo z listy grupy (zaznacz studentów i kliknij „Wyślij oceny zaznaczonym”).
+   Po terminie ostatecznym na liście można zaznaczyć także osoby, które zaakceptowały zestaw, ale nie oddały kodu
+   (w kolumnie „Ocena”: „brak kodu, 0 pkt”): wysyłka zamyka ich pull request z wynikiem 0 i komentarzem o braku rozwiązania.
 
 Komentarz dla studenta ma układ:
 

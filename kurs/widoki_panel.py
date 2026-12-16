@@ -859,6 +859,9 @@ def przydzial(request, pk):
                                    and (e.sha != z.sha_oceniany or e.konfiguracja != odcisk))
         z.do_wyslania = bool(e and e.status == Ewaluacja.Status.GOTOWA and not e.zatwierdzona and not z.pr_zamkniety
                              and not z.ocena_nieaktualna)
+        # Praca bez kodu po terminie ostatecznym: zbiorcza wysylka zamyka ja z wynikiem 0
+        z.bez_kodu = uslugi.bez_kodu_do_zamkniecia(z)
+        z.do_wyslania = z.do_wyslania or z.bez_kodu
     filtr = request.GET.get("stan", "")
     if filtr == "testy":
         widoczne = [z for z in zgloszenia if z.testy_zmienione]
@@ -970,7 +973,10 @@ def przydzial_odswiez(request, pk):
 @prowadzacy
 @require_POST
 def przydzial_wyslij_oceny(request, pk):
-    """Zbiorcze wyslanie ocen automatycznych zaznaczonym studentom (zawsze z decyzji prowadzacego)."""
+    """Zbiorcze wyslanie ocen automatycznych zaznaczonym studentom (zawsze z decyzji prowadzacego).
+
+    Prace bez kodu po terminie ostatecznym zamykane sa z wynikiem 0 i stalym komentarzem o braku rozwiazania.
+    """
     przydzial = get_object_or_404(Przydzial, pk=pk)
     wybrane = [int(x) for x in request.POST.getlist("zgl") if x.isdigit()]
     if not wybrane:
@@ -978,8 +984,14 @@ def przydzial_wyslij_oceny(request, pk):
         return redirect("panel:przydzial", pk=pk)
     wyslane, pominiete = 0, []
     for zgl in przydzial.zgloszenia.filter(pk__in=wybrane).select_related("student"):
-        ewaluacja = zgl.ewaluacje.order_by("-utworzono").first()
-        powod = ocena.wyslij_ocene(ewaluacja) if ewaluacja else "brak oceny automatycznej"
+        try:
+            if not zgl.sha_oceniany:
+                powod = uslugi.zamknij_bez_kodu(zgl)
+            else:
+                ewaluacja = zgl.ewaluacje.order_by("-utworzono").first()
+                powod = ocena.wyslij_ocene(ewaluacja) if ewaluacja else "brak oceny automatycznej"
+        except uslugi.BLEDY as blad:
+            powod = f"błąd GitHub: {blad}"
         if powod:
             pominiete.append(f"{zgl.student}: {powod}")
         else:

@@ -159,6 +159,43 @@ def test_zbiorcza_wysylka_ocen(client, prowadzacy, zgloszenie, modele, github):
 
 
 @pytest.mark.django_db
+def test_zbiorcza_wysylka_pracy_bez_kodu(client, prowadzacy, przydzial, github):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    bez_kodu = uslugi.akceptuj(przydzial, 78, "jan", "Jan Nowak")
+    bez_kodu.sha_oceniany = ""
+    bez_kodu.save()
+    adres = f"/panel/przydzialy/{przydzial.pk}/"
+    # Przed terminem ostatecznym praca bez kodu nie jest do wyslania
+    przydzial.termin_miekki = timezone.now() + timedelta(days=1)
+    przydzial.termin_twardy = timezone.now() + timedelta(days=2)
+    przydzial.save()
+    assert f'name="zgl" value="{bez_kodu.pk}"' not in client.get(adres).content.decode()
+    odp = client.post(adres + "wyslij-oceny/", {"zgl": [bez_kodu.pk]}, follow=True)
+    assert "termin ostateczny jeszcze nie minął" in odp.content.decode()
+    bez_kodu.refresh_from_db()
+    assert not bez_kodu.pr_zamkniety and not github.komentarze
+    # Po terminie ostatecznym: do zaznaczenia i zamkniecia z wynikiem 0
+    przydzial.termin_miekki = timezone.now() - timedelta(days=2)
+    przydzial.termin_twardy = timezone.now() - timedelta(days=1)
+    przydzial.save()
+    lista = client.get(adres).content.decode()
+    assert f'name="zgl" value="{bez_kodu.pk}"' in lista and "brak kodu, 0 pkt" in lista
+    client.post(adres + "wyslij-oceny/", {"zgl": [bez_kodu.pk]})
+    bez_kodu.refresh_from_db()
+    assert bez_kodu.pr_zamkniety and bez_kodu.punkty == D(0) and bez_kodu.mnoznik == D(1)
+    tresc = github.komentarze[-1][2]
+    assert "RAZEM: 0 / 5" in tresc and uslugi.KOMENTARZ_BEZ_KODU in tresc
+    assert github.zamkniete
+    # Ponowna wysylka nic nie dubluje, a zamknieta praca znika z wysylki
+    client.post(adres + "wyslij-oceny/", {"zgl": [bez_kodu.pk]})
+    assert len(github.komentarze) == 1
+    assert f'name="zgl" value="{bez_kodu.pk}"' not in client.get(adres).content.decode()
+
+
+@pytest.mark.django_db
 def test_zbiorcza_wysylka_pomija_niepelne_oceny(client, prowadzacy, zgloszenie, github):
     ocen(zgloszenie)  # bez modeli: ZADANIE2 (tylko modele) bez punktow
     odp = client.post(f"/panel/przydzialy/{zgloszenie.przydzial_id}/wyslij-oceny/", {"zgl": [zgloszenie.pk]}, follow=True)
