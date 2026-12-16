@@ -20,7 +20,7 @@
     <p class="male drugie">
       Stan <a class="mono" href="{{ z.url_repo }}/tree/{{ ewaluacja.sha }}" target="_blank" rel="noopener">{{ ewaluacja.sha|slice:":10" }}</a>
       · {{ ewaluacja.zakonczono|date:"d.m.Y H:i" }}
-      {% if ewaluacja.tokeny_we %}· tokeny {{ ewaluacja.tokeny_we }} + {{ ewaluacja.tokeny_wy }}{% endif %}
+      {% if ewaluacja.tokeny_we %}· tokeny {{ ewaluacja.tokeny_we }}{% if ewaluacja.tokeny_we_pamiec %} (z pamięci podręcznej {{ ewaluacja.tokeny_we_pamiec }}){% endif %} + {{ ewaluacja.tokeny_wy }}{% endif %}
       {% if liczba_ewaluacji > 1 %}· oceniano {{ liczba_ewaluacji }} razy{% endif %}
       {% if ewaluacja.zatwierdzona %}<span class="znacznik szary">zatwierdzona{% if ewaluacja.automatycznie %} automatycznie{% endif %}</span>{% endif %}
       {% if ocena_nieaktualna %}<span class="znacznik zolty" title="od tej oceny zmieniono zadania, modele albo oceniany stan">nieaktualna, oceń ponownie</span>{% endif %}
@@ -97,7 +97,7 @@
     <details style="margin-top:12px"><summary>Surowe odpowiedzi modeli</summary>
       {% for o in opinie %}
       <div style="margin-top:8px"><span class="mono">{{ o.model }}</span> runda {{ o.runda }}
-        {% if o.ok %}<span class="slabe male">{{ o.czas_s|floatformat:1 }} s, tokeny {{ o.tokeny_we }} + {{ o.tokeny_wy }}</span>{% else %}<span class="znacznik czerwony">błąd</span>{% endif %}
+        {% if o.ok %}<span class="slabe male">{{ o.czas_s|floatformat:1 }} s, tokeny {{ o.tokeny_we }}{% if o.tokeny_we_pamiec %} (z pamięci {{ o.tokeny_we_pamiec }}){% endif %} + {{ o.tokeny_wy }}</span>{% else %}<span class="znacznik czerwony">błąd</span>{% endif %}
         <pre class="blad-tekst" style="color:var(--drugi);max-height:220px;overflow:auto">{% if o.ok %}{{ o.surowa|default:o.dane }}{% else %}{{ o.blad }}{% endif %}</pre></div>
       {% endfor %}
     </details>

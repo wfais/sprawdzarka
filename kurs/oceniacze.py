@@ -6,6 +6,11 @@ albo openrouter:anthropic/claude-sonnet-5-5. Opcjonalny poziom rozumowania po zn
 anthropic:claude-opus-5-5@xhigh albo openai:gpt-6.2-sol@xhigh (Anthropic: output_config.effort, OpenAI:
 reasoning.effort w Responses API, xAI: reasoning_effort, OpenRouter: reasoning.effort). Modele OpenAI moga miec
 tez tryb pro: openai:gpt-6.2-sol@xhigh+pro (reasoning.mode). Lista modeli: OCENIAJACE_MODELE w pliku .env.
+
+Czesc wspolna polecenia (identyczna dla wszystkich prac zestawu) idzie na poczatku i jest oznaczana do pamieci
+podrecznej dostawcy: Anthropic cache_control, OpenAI jawny punkt prompt_cache_breakpoint, xAI naglowek
+x-grok-conv-id (pamiec po stronie xAI dziala samoczynnie dla wspolnego poczatku). Kolejne prace placa za te
+czesc ulamek ceny wejscia.
 """
 from __future__ import annotations
 
@@ -83,9 +88,19 @@ class Model:
 @dataclass
 class Odpowiedz:
     tekst: str
-    tokeny_we: int = 0
+    tokeny_we: int = 0         # wszystkie tokeny wejscia (razem z odczytanymi z pamieci podrecznej)
     tokeny_wy: int = 0
     czas_s: float = 0.0
+    tokeny_we_pamiec: int = 0  # czesc wejscia odczytana z pamieci podrecznej dostawcy
+
+
+def klucz_pamieci(system: str, wspolne: str) -> str:
+    """Staly klucz dla zapytan o tym samym poczatku: dostawca kieruje je do tej samej pamieci podrecznej."""
+    return "sprawdzarka-" + hashlib.sha256((system + "\n" + wspolne).encode()).hexdigest()[:24]
+
+
+def _polacz(wspolne: str, tresc: str) -> str:
+    return f"{wspolne}\n\n{tresc}" if wspolne else tresc
 
 
 def skonfigurowane() -> list[Model]:
@@ -130,8 +145,11 @@ def _wyslij(url: str, naglowki: dict, tresc: dict, proby: int = 3) -> dict:
     raise BladModelu(ostatni_blad or "Nie udało się połączyć z modelem.")
 
 
-def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = None) -> Odpowiedz:
-    """Wysyla polecenie do modelu i zwraca tekst odpowiedzi."""
+def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = None, wspolne: str = "") -> Odpowiedz:
+    """Wysyla polecenie do modelu i zwraca tekst odpowiedzi.
+
+    wspolne: poczatek polecenia identyczny dla wielu zapytan (trafia do pamieci podrecznej dostawcy), tresc: reszta.
+    """
     if not model.skonfigurowany:
         raise BladModelu(f"Brak klucza API dla dostawcy {model.dostawca}.")
     max_tokeny = max_tokeny or settings.SPRAWDZARKA_LIMIT_ODPOWIEDZI
@@ -142,17 +160,17 @@ def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = N
     if model.dostawca == "demo":
         raise BladModelu("Model demonstracyjny nie odpowiada na dowolne polecenia.")
     if model.dostawca == "anthropic":
-        return _zapytaj_anthropic(model, system, tresc, max_tokeny, start)
+        return _zapytaj_anthropic(model, system, tresc, max_tokeny, start, wspolne)
     if model.dostawca == "google":
-        return _zapytaj_gemini(model, system, tresc, max_tokeny, start)
+        return _zapytaj_gemini(model, system, _polacz(wspolne, tresc), max_tokeny, start)
     if model.dostawca == "openai":
-        return _zapytaj_openai(model, system, tresc, max_tokeny, start)
+        return _zapytaj_openai(model, system, tresc, max_tokeny, start, wspolne)
 
     url = {"xai": settings.XAI_API_URL, "openrouter": settings.OPENROUTER_API_URL}[model.dostawca]
     naglowki = {"Authorization": f"Bearer {model.klucz}", "Content-Type": "application/json"}
     zapytanie = {
         "model": model.nazwa,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": tresc}],
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": _polacz(wspolne, tresc)}],
     }
     zapytanie["max_tokens"] = max_tokeny
     zapytanie["temperature"] = 0
@@ -164,6 +182,9 @@ def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = N
     if model.dostawca == "openrouter":
         naglowki["X-Title"] = "Sprawdzarka"
         naglowki["HTTP-Referer"] = settings.PUBLICZNY_ADRES
+    elif wspolne:
+        # xAI: zapytania o tym samym poczatku trafiaja na ten sam serwer, gdzie czeka pamiec podreczna
+        naglowki["x-grok-conv-id"] = klucz_pamieci(system, wspolne)
     dane = _wyslij(url, naglowki, zapytanie)
     wybory = dane.get("choices") or []
     if not wybory:
@@ -173,16 +194,27 @@ def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = N
         tekst = "".join(c.get("text", "") for c in tekst if isinstance(c, dict))
     uzycie = dane.get("usage", {}) or {}
     return Odpowiedz(tekst, uzycie.get("prompt_tokens", 0), uzycie.get("completion_tokens", 0),
-                     time.monotonic() - start)
+                     time.monotonic() - start,
+                     (uzycie.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
 
 
-def _zapytaj_openai(model: Model, system: str, tresc: str, max_tokeny: int, start: float) -> Odpowiedz:
+def _zapytaj_openai(model: Model, system: str, tresc: str, max_tokeny: int, start: float,
+                    wspolne: str = "") -> Odpowiedz:
     """OpenAI Responses API (zalecane dla modeli rozumujacych; tryb pro dziala tylko tu). Nowsze modele nie
     przyjmuja temperature; limit max_output_tokens obejmuje tez tokeny rozumowania. Polecenie systemowe idzie jako
-    wiadomosc developer w input: format json_object wymaga slowa JSON w wiadomosciach wejscia."""
+    wiadomosc developer w input: format json_object wymaga slowa JSON w wiadomosciach wejscia. Czesc wspolna
+    dostaje jawny punkt pamieci podrecznej; to, co po nim, jest liczone zwyczajnie i nie zapisywane w pamieci."""
+    if wspolne:
+        uzytkownik = [{"type": "input_text", "text": wspolne, "prompt_cache_breakpoint": {"mode": "explicit"}},
+                      {"type": "input_text", "text": tresc}]
+    else:
+        uzytkownik = tresc
     zapytanie = {"model": model.nazwa, "max_output_tokens": max_tokeny, "store": False,
-                 "input": [{"role": "developer", "content": system}, {"role": "user", "content": tresc}],
+                 "input": [{"role": "developer", "content": system}, {"role": "user", "content": uzytkownik}],
                  "text": {"format": {"type": "json_object"}}}
+    if wspolne:
+        zapytanie["prompt_cache_key"] = klucz_pamieci(system, wspolne)
+        zapytanie["prompt_cache_options"] = {"mode": "explicit"}
     rozumowanie = {}
     if model.poziom:
         rozumowanie["effort"] = model.poziom
@@ -201,16 +233,24 @@ def _zapytaj_openai(model: Model, system: str, tresc: str, max_tokeny: int, star
                              "albo SPRAWDZARKA_LIMIT_ODPOWIEDZI_ROZUMOWANIE w pliku .env).")
         raise BladModelu(f"Pusta odpowiedź modelu: {json.dumps(dane)[:300]}")
     uzycie = dane.get("usage") or {}
-    return Odpowiedz(tekst, uzycie.get("input_tokens", 0), uzycie.get("output_tokens", 0), time.monotonic() - start)
+    return Odpowiedz(tekst, uzycie.get("input_tokens", 0), uzycie.get("output_tokens", 0), time.monotonic() - start,
+                     (uzycie.get("input_tokens_details") or {}).get("cached_tokens") or 0)
 
 
-def _zapytaj_anthropic(model: Model, system: str, tresc: str, max_tokeny: int, start: float) -> Odpowiedz:
+def _zapytaj_anthropic(model: Model, system: str, tresc: str, max_tokeny: int, start: float,
+                       wspolne: str = "") -> Odpowiedz:
     """Anthropic Messages API. Poziom rozumowania: output_config.effort. Nowsze modele (np. Opus 5.5) zawsze
     rozumuja i nie przyjmuja temperature: przy poziomie nie wysylamy jej wcale, a bez poziomu wysylamy 0
-    i ponawiamy bez niej, gdy API ja odrzuci."""
+    i ponawiamy bez niej, gdy API ja odrzuci. Czesc wspolna (z poleceniem systemowym przed nia) trafia do pamieci
+    podrecznej na 5 minut, odnawianych przy kazdym uzyciu."""
     naglowki = {"x-api-key": model.klucz, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+    if wspolne:
+        uzytkownik = [{"type": "text", "text": wspolne, "cache_control": {"type": "ephemeral"}},
+                      {"type": "text", "text": tresc}]
+    else:
+        uzytkownik = tresc
     zapytanie = {"model": model.nazwa, "max_tokens": max_tokeny, "system": system,
-                 "messages": [{"role": "user", "content": tresc}]}
+                 "messages": [{"role": "user", "content": uzytkownik}]}
     if model.poziom:
         zapytanie["output_config"] = {"effort": model.poziom}
     else:
@@ -226,8 +266,11 @@ def _zapytaj_anthropic(model: Model, system: str, tresc: str, max_tokeny: int, s
     if not tekst.strip() and dane.get("stop_reason") == "max_tokens":
         raise BladModelu("Model wyczerpał limit odpowiedzi na rozumowanie (zwiększ SPRAWDZARKA_LIMIT_ODPOWIEDZI "
                          "albo SPRAWDZARKA_LIMIT_ODPOWIEDZI_ROZUMOWANIE w pliku .env).")
-    uzycie = dane.get("usage", {})
-    return Odpowiedz(tekst, uzycie.get("input_tokens", 0), uzycie.get("output_tokens", 0), time.monotonic() - start)
+    uzycie = dane.get("usage", {}) or {}
+    # input_tokens nie obejmuje tokenow zapisanych do pamieci i z niej odczytanych: sumujemy wszystkie
+    z_pamieci = uzycie.get("cache_read_input_tokens") or 0
+    wejscie = (uzycie.get("input_tokens") or 0) + (uzycie.get("cache_creation_input_tokens") or 0) + z_pamieci
+    return Odpowiedz(tekst, wejscie, uzycie.get("output_tokens", 0), time.monotonic() - start, z_pamieci)
 
 
 def _zapytaj_gemini(model: Model, system: str, tresc: str, max_tokeny: int, start: float) -> Odpowiedz:
@@ -250,7 +293,7 @@ def _zapytaj_gemini(model: Model, system: str, tresc: str, max_tokeny: int, star
     uzycie = dane.get("usageMetadata") or {}
     return Odpowiedz(tekst, uzycie.get("promptTokenCount", 0),
                      uzycie.get("candidatesTokenCount", 0) + uzycie.get("thoughtsTokenCount", 0),
-                     time.monotonic() - start)
+                     time.monotonic() - start, uzycie.get("cachedContentTokenCount", 0))
 
 
 def wyciagnij_json(tekst: str) -> dict:
