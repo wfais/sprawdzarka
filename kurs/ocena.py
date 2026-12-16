@@ -888,7 +888,7 @@ def etykieta_modelu(identyfikator: str) -> str:
     """Krotka nazwa do naglowka tabeli: anthropic:claude-x -> claude-x, openrouter:openai/gpt-x -> gpt-x."""
     nazwa, _, poziom = identyfikator.split(":", 1)[-1].partition("@")
     nazwa = nazwa.rsplit("/", 1)[-1]
-    return f"{nazwa} ({poziom})" if poziom else nazwa
+    return f"{nazwa} ({poziom.replace('+', ', ')})" if poziom else nazwa
 
 
 def tabela_ocen(ewaluacja: Ewaluacja) -> tuple[list[str], list[dict]]:

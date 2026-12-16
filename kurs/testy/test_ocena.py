@@ -314,14 +314,21 @@ def test_wykrywanie_podejrzanych_tresci():
     assert not any(z.startswith("c.py") for z in znalezione)
 
 
+ODPOWIEDZ_OPENAI = {
+    "status": "completed",
+    "output": [{"type": "reasoning", "summary": []},
+               {"type": "message", "content": [{"type": "output_text", "text": '{"ok": true}'}]}],
+    "usage": {"input_tokens": 7, "output_tokens": 2},
+}
+
+
 @responses.activate
 def test_format_zapytan_anthropic_i_openai(settings):
     settings.ANTHROPIC_API_KEY = "ka"
     settings.OPENAI_API_KEY = "ko"
     responses.post("https://api.anthropic.com/v1/messages", json={
         "content": [{"type": "text", "text": '{"ok": true}'}], "usage": {"input_tokens": 5, "output_tokens": 3}})
-    responses.post("https://api.openai.com/v1/chat/completions", json={
-        "choices": [{"message": {"content": '{"ok": true}'}}], "usage": {"prompt_tokens": 7, "completion_tokens": 2}})
+    responses.post("https://api.openai.com/v1/responses", json=ODPOWIEDZ_OPENAI)
     a = oceniacze.zapytaj(oceniacze.Model.z_napisu("anthropic:claude-x"), "sys", "tresc")
     o = oceniacze.zapytaj(oceniacze.Model.z_napisu("openai:gpt-x"), "sys", "tresc")
     assert a.tekst == '{"ok": true}' and a.tokeny_we == 5
@@ -330,8 +337,10 @@ def test_format_zapytan_anthropic_i_openai(settings):
     assert responses.calls[0].request.headers["x-api-key"] == "ka"
     assert wyslane_a["system"] == "sys" and wyslane_a["temperature"] == 0
     wyslane_o = json.loads(responses.calls[1].request.body)
-    assert wyslane_o["response_format"] == {"type": "json_object"}
-    assert "temperature" not in wyslane_o
+    # OpenAI przez Responses API: instrukcje systemowe, wejscie, JSON, bez temperature
+    assert wyslane_o["input"] == [{"role": "developer", "content": "sys"}, {"role": "user", "content": "tresc"}]
+    assert wyslane_o["text"] == {"format": {"type": "json_object"}} and wyslane_o["store"] is False
+    assert "temperature" not in wyslane_o and "reasoning" not in wyslane_o
     assert responses.calls[1].request.headers["Authorization"] == "Bearer ko"
 
 
@@ -530,9 +539,15 @@ def test_komentarz_gdy_kodu_nie_da_sie_wczytac():
 
 
 def test_poziom_rozumowania_w_identyfikatorze():
-    m = oceniacze.Model.z_napisu(" OpenAI:gpt-5.6-sol@XHigh ")
-    assert (m.dostawca, m.nazwa, m.poziom) == ("openai", "gpt-5.6-sol", "xhigh")
-    assert m.identyfikator == "openai:gpt-5.6-sol@xhigh"
+    m = oceniacze.Model.z_napisu(" OpenAI:gpt-6.2-sol@XHigh ")
+    assert (m.dostawca, m.nazwa, m.poziom, m.tryb) == ("openai", "gpt-6.2-sol", "xhigh", "")
+    assert m.identyfikator == "openai:gpt-6.2-sol@xhigh"
+    pro = oceniacze.Model.z_napisu("openai:gpt-6.2-sol@xhigh+pro")
+    assert (pro.poziom, pro.tryb, pro.identyfikator) == ("xhigh", "pro", "openai:gpt-6.2-sol@xhigh+pro")
+    with pytest.raises(oceniacze.BladModelu, match="tylko dla OpenAI"):
+        oceniacze.Model.z_napisu("anthropic:claude-opus-5-5@xhigh+pro")
+    with pytest.raises(oceniacze.BladModelu, match="tylko dla OpenAI"):
+        oceniacze.Model.z_napisu("openai:gpt-6.2-sol@xhigh+turbo")
     assert oceniacze.Model.z_napisu("xai:grok-4.7").identyfikator == "xai:grok-4.7"
     assert oceniacze.Model.z_napisu("openrouter:anthropic/claude-opus-5-5@high").nazwa == "anthropic/claude-opus-5-5"
     with pytest.raises(oceniacze.BladModelu, match="poziom"):
@@ -540,6 +555,7 @@ def test_poziom_rozumowania_w_identyfikatorze():
     with pytest.raises(oceniacze.BladModelu, match="google"):
         oceniacze.Model.z_napisu("google:gemini-x@high")
     assert ocena.etykieta_modelu("anthropic:claude-opus-5-5@xhigh") == "claude-opus-5-5 (xhigh)"
+    assert ocena.etykieta_modelu("openai:gpt-6.2-sol@xhigh+pro") == "gpt-6.2-sol (xhigh, pro)"
     assert ocena.etykieta_modelu("openrouter:openai/gpt-5.5") == "gpt-5.5"
 
 
@@ -552,18 +568,18 @@ def test_poziom_rozumowania_w_zapytaniach(settings):
         "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": '{"ok": true}'}],
         "usage": {"input_tokens": 5, "output_tokens": 300}})
     czat = {"choices": [{"message": {"content": '{"ok": true}'}}], "usage": {"prompt_tokens": 7, "completion_tokens": 2}}
-    for url in ("https://api.openai.com/v1/chat/completions", "https://api.x.ai/v1/chat/completions",
-                "https://openrouter.ai/api/v1/chat/completions"):
+    responses.post("https://api.openai.com/v1/responses", json=ODPOWIEDZ_OPENAI)
+    for url in ("https://api.x.ai/v1/chat/completions", "https://openrouter.ai/api/v1/chat/completions"):
         responses.post(url, json=czat)
     a = oceniacze.zapytaj(oceniacze.Model.z_napisu("anthropic:claude-opus-5-5@xhigh"), "sys", "tresc")
-    oceniacze.zapytaj(oceniacze.Model.z_napisu("openai:gpt-5.6-sol@xhigh"), "sys", "tresc")
+    o = oceniacze.zapytaj(oceniacze.Model.z_napisu("openai:gpt-6.2-sol@xhigh+pro"), "sys", "tresc")
     oceniacze.zapytaj(oceniacze.Model.z_napisu("xai:grok-4.7@low"), "sys", "tresc")
     oceniacze.zapytaj(oceniacze.Model.z_napisu("openrouter:openai/gpt-5.5@medium"), "sys", "tresc")
-    assert a.tekst == '{"ok": true}'   # bloki rozumowania pomijane
+    assert a.tekst == o.tekst == '{"ok": true}'   # bloki rozumowania pomijane
     wa, wo, wx, wr = (json.loads(c.request.body) for c in responses.calls)
     # Anthropic: effort w output_config, bez temperature, limit podniesiony dla wysokiego poziomu
     assert wa["output_config"] == {"effort": "xhigh"} and "temperature" not in wa and wa["max_tokens"] == 32000
-    assert wo["reasoning_effort"] == "xhigh" and wo["max_completion_tokens"] == 32000
+    assert wo["reasoning"] == {"effort": "xhigh", "mode": "pro"} and wo["max_output_tokens"] == 32000
     assert wx["reasoning_effort"] == "low" and wx["max_tokens"] == 8000   # niski poziom: zwykly limit
     assert wr["reasoning"] == {"effort": "medium"} and "reasoning_effort" not in wr
 
@@ -588,3 +604,13 @@ def test_anthropic_wyczerpany_limit_na_rozumowanie(settings):
         "content": [{"type": "thinking", "thinking": ""}], "stop_reason": "max_tokens", "usage": {}})
     with pytest.raises(oceniacze.BladModelu, match="limit odpowiedzi"):
         oceniacze.zapytaj(oceniacze.Model.z_napisu("anthropic:claude-opus-5-5@max"), "sys", "tresc")
+
+
+@responses.activate
+def test_openai_wyczerpany_limit_na_rozumowanie(settings):
+    settings.OPENAI_API_KEY = "k"
+    responses.post("https://api.openai.com/v1/responses", json={
+        "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [{"type": "reasoning", "summary": []}], "usage": {}})
+    with pytest.raises(oceniacze.BladModelu, match="limit odpowiedzi"):
+        oceniacze.zapytaj(oceniacze.Model.z_napisu("openai:gpt-6.2-sol@xhigh+pro"), "sys", "tresc")

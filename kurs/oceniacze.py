@@ -3,8 +3,9 @@ oraz model demonstracyjny.
 
 Model identyfikowany jest napisem dostawca:nazwa, np. anthropic:claude-sonnet-5-5, google:gemini-3.5-flash
 albo openrouter:anthropic/claude-sonnet-5-5. Opcjonalny poziom rozumowania po znaku @, np.
-anthropic:claude-opus-5-5@xhigh albo openai:gpt-5.6-sol@xhigh (Anthropic: output_config.effort, OpenAI i xAI:
-reasoning_effort, OpenRouter: reasoning.effort). Lista dostepnych modeli: OCENIAJACE_MODELE w pliku .env.
+anthropic:claude-opus-5-5@xhigh albo openai:gpt-6.2-sol@xhigh (Anthropic: output_config.effort, OpenAI:
+reasoning.effort w Responses API, xAI: reasoning_effort, OpenRouter: reasoning.effort). Modele OpenAI moga miec
+tez tryb pro: openai:gpt-6.2-sol@xhigh+pro (reasoning.mode). Lista modeli: OCENIAJACE_MODELE w pliku .env.
 """
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ DOSTAWCY = ("anthropic", "openai", "xai", "google", "openrouter", "demo")
 POZIOMY = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 # Wysokie poziomy rozumowania zuzywaja duzo tokenow (licza sie do limitu odpowiedzi) i trwaja dluzej
 WYSOKIE_POZIOMY = ("high", "xhigh", "max")
+# Tryby rozumowania OpenAI (reasoning.mode w Responses API): pro wykonuje wiecej pracy przed odpowiedzia
+TRYBY = ("pro",)
 LIMIT_CZASU = 600
 
 
@@ -36,24 +39,30 @@ class Model:
     dostawca: str
     nazwa: str
     poziom: str = ""   # poziom rozumowania (effort), pusty: domyslny modelu
+    tryb: str = ""     # tryb rozumowania OpenAI (pro), pusty: standardowy
 
     @property
     def identyfikator(self) -> str:
-        return f"{self.dostawca}:{self.nazwa}" + (f"@{self.poziom}" if self.poziom else "")
+        dopisek = self.poziom + (f"+{self.tryb}" if self.tryb else "")
+        return f"{self.dostawca}:{self.nazwa}" + (f"@{dopisek}" if dopisek else "")
 
     @classmethod
     def z_napisu(cls, napis: str) -> "Model":
         dostawca, _, reszta = napis.strip().partition(":")
         dostawca = dostawca.strip().lower()
-        nazwa, _, poziom = reszta.partition("@")
-        nazwa, poziom = nazwa.strip(), poziom.strip().lower()
+        nazwa, _, dopisek = reszta.partition("@")
+        poziom, _, tryb = dopisek.strip().lower().partition("+")
+        nazwa, poziom, tryb = nazwa.strip(), poziom.strip(), tryb.strip()
         if dostawca not in DOSTAWCY or not nazwa:
             raise BladModelu(f"Niepoprawny model: {napis!r} (oczekiwano dostawca:nazwa, dostawcy: {', '.join(DOSTAWCY)})")
         if poziom and poziom not in POZIOMY:
             raise BladModelu(f"Niepoprawny poziom rozumowania w {napis!r} (dozwolone: {', '.join(POZIOMY)})")
-        if poziom and dostawca in ("google", "demo"):
+        if (poziom or tryb) and dostawca in ("google", "demo"):
             raise BladModelu(f"Poziom rozumowania nie jest obsługiwany dla dostawcy {dostawca}: {napis!r}")
-        return cls(dostawca, nazwa, poziom)
+        if tryb and (tryb not in TRYBY or dostawca != "openai"):
+            raise BladModelu(f"Tryb rozumowania {tryb!r} jest dostępny tylko dla OpenAI (dozwolone: {', '.join(TRYBY)}): "
+                             f"{napis!r}")
+        return cls(dostawca, nazwa, poziom, tryb)
 
     @property
     def klucz(self) -> str:
@@ -126,7 +135,7 @@ def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = N
     if not model.skonfigurowany:
         raise BladModelu(f"Brak klucza API dla dostawcy {model.dostawca}.")
     max_tokeny = max_tokeny or settings.SPRAWDZARKA_LIMIT_ODPOWIEDZI
-    if model.poziom in WYSOKIE_POZIOMY:
+    if model.poziom in WYSOKIE_POZIOMY or model.tryb:
         # Rozumowanie liczy sie do limitu odpowiedzi: przy wysokich poziomach potrzeba duzo miejsca
         max_tokeny = max(max_tokeny, settings.SPRAWDZARKA_LIMIT_ODPOWIEDZI_ROZUMOWANIE)
     start = time.monotonic()
@@ -136,21 +145,17 @@ def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = N
         return _zapytaj_anthropic(model, system, tresc, max_tokeny, start)
     if model.dostawca == "google":
         return _zapytaj_gemini(model, system, tresc, max_tokeny, start)
+    if model.dostawca == "openai":
+        return _zapytaj_openai(model, system, tresc, max_tokeny, start)
 
-    url = {"openai": settings.OPENAI_API_URL, "xai": settings.XAI_API_URL,
-           "openrouter": settings.OPENROUTER_API_URL}[model.dostawca]
+    url = {"xai": settings.XAI_API_URL, "openrouter": settings.OPENROUTER_API_URL}[model.dostawca]
     naglowki = {"Authorization": f"Bearer {model.klucz}", "Content-Type": "application/json"}
     zapytanie = {
         "model": model.nazwa,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": tresc}],
     }
-    if model.dostawca == "openai":
-        # Nowsze modele OpenAI nie przyjmuja temperature ani max_tokens
-        zapytanie["max_completion_tokens"] = max_tokeny
-        zapytanie["response_format"] = {"type": "json_object"}
-    else:
-        zapytanie["max_tokens"] = max_tokeny
-        zapytanie["temperature"] = 0
+    zapytanie["max_tokens"] = max_tokeny
+    zapytanie["temperature"] = 0
     if model.poziom:
         if model.dostawca == "openrouter":
             zapytanie["reasoning"] = {"effort": model.poziom}
@@ -169,6 +174,34 @@ def zapytaj(model: Model, system: str, tresc: str, max_tokeny: Optional[int] = N
     uzycie = dane.get("usage", {}) or {}
     return Odpowiedz(tekst, uzycie.get("prompt_tokens", 0), uzycie.get("completion_tokens", 0),
                      time.monotonic() - start)
+
+
+def _zapytaj_openai(model: Model, system: str, tresc: str, max_tokeny: int, start: float) -> Odpowiedz:
+    """OpenAI Responses API (zalecane dla modeli rozumujacych; tryb pro dziala tylko tu). Nowsze modele nie
+    przyjmuja temperature; limit max_output_tokens obejmuje tez tokeny rozumowania. Polecenie systemowe idzie jako
+    wiadomosc developer w input: format json_object wymaga slowa JSON w wiadomosciach wejscia."""
+    zapytanie = {"model": model.nazwa, "max_output_tokens": max_tokeny, "store": False,
+                 "input": [{"role": "developer", "content": system}, {"role": "user", "content": tresc}],
+                 "text": {"format": {"type": "json_object"}}}
+    rozumowanie = {}
+    if model.poziom:
+        rozumowanie["effort"] = model.poziom
+    if model.tryb:
+        rozumowanie["mode"] = model.tryb
+    if rozumowanie:
+        zapytanie["reasoning"] = rozumowanie
+    dane = _wyslij(settings.OPENAI_API_URL,
+                   {"Authorization": f"Bearer {model.klucz}", "Content-Type": "application/json"}, zapytanie)
+    tekst = "".join(c.get("text", "") for o in dane.get("output") or [] if o.get("type") == "message"
+                    for c in o.get("content") or [] if c.get("type") == "output_text")
+    if not tekst.strip():
+        powod = (dane.get("incomplete_details") or {}).get("reason") or ""
+        if powod == "max_output_tokens":
+            raise BladModelu("Model wyczerpał limit odpowiedzi na rozumowanie (zwiększ SPRAWDZARKA_LIMIT_ODPOWIEDZI "
+                             "albo SPRAWDZARKA_LIMIT_ODPOWIEDZI_ROZUMOWANIE w pliku .env).")
+        raise BladModelu(f"Pusta odpowiedź modelu: {json.dumps(dane)[:300]}")
+    uzycie = dane.get("usage") or {}
+    return Odpowiedz(tekst, uzycie.get("input_tokens", 0), uzycie.get("output_tokens", 0), time.monotonic() - start)
 
 
 def _zapytaj_anthropic(model: Model, system: str, tresc: str, max_tokeny: int, start: float) -> Odpowiedz:
