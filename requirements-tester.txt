@@ -1,3 +1,4 @@
-# Biblioteki dostepne dla kodu studentow podczas testow (proces testujacy).
-# Dopisz tu biblioteki, z ktorych korzystaja zadania, np. numpy.
+# Biblioteki dostepne w obrazie dla kodu studentow podczas testow (proces testujacy).
+# Biblioteki z requirements.txt repozytorium zestawu sa doinstalowywane automatycznie
+# (kurs/biblioteki.py); tu dopisz tylko te, ktore maja byc w obrazie na stale.
 pytest>=8
