@@ -31,6 +31,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Optional
 
+from . import biblioteki as biblioteki_zestawu
 from .terminy import pasuje_do_wzorcow
 
 WZORCE_TESTOW = ("test_*.py", "*_test.py")
@@ -176,13 +177,15 @@ def _srodowisko_testow(katalog_domowy: Path, katalog_tymczasowy: Path) -> dict:
     return env
 
 
-# Uruchomienie pytest: najpierw import pytest (bez katalogu studenta na sciezce), potem katalog studenta
+# Uruchomienie pytest: najpierw import pytest (bez katalogu studenta na sciezce), potem katalog studenta;
+# biblioteki doinstalowane z requirements.txt zestawu na koncu sciezki (pakiety z obrazu maja pierwszenstwo)
 _ROZRUCH = """
 import sys
 DRZEWO = {drzewo!r}
 sys.path[:] = [p for p in sys.path if p not in ("", ".", DRZEWO)]
 import pytest
 sys.path.insert(0, DRZEWO)
+sys.path.extend({biblioteki!r})
 raise SystemExit(pytest.main({argumenty!r}))
 """
 
@@ -325,10 +328,12 @@ def _odczytaj_junit(sciezka: Path, drzewo: str = "") -> list[dict]:
     return przypadki
 
 
-def uruchom_pytest(drzewo: Path, limit_czasu: int = 120, uid: Optional[int] = None) -> dict:
+def uruchom_pytest(drzewo: Path, limit_czasu: int = 120, uid: Optional[int] = None,
+                   biblioteki: Optional[list] = None) -> dict:
     """Uruchamia pytest dla przygotowanego drzewa i zwraca wyniki poszczegolnych testow.
 
     uid: konto, na ktorym ma dzialac kod studenta (uzywane tylko, gdy proces dziala jako root).
+    biblioteki: katalogi z bibliotekami doinstalowanymi z requirements.txt zestawu.
     """
     drzewo = Path(drzewo).resolve()
     posix = os.name == "posix"
@@ -351,7 +356,8 @@ def uruchom_pytest(drzewo: Path, limit_czasu: int = 120, uid: Optional[int] = No
             f"--junitxml={raport}", "--rootdir", str(drzewo), str(drzewo),
         ]
         polecenie = [sys.executable, "-s", "-B", "-X", "utf8", "-c",
-                     _ROZRUCH.format(drzewo=str(drzewo), argumenty=argumenty)]
+                     _ROZRUCH.format(drzewo=str(drzewo), argumenty=argumenty,
+                                     biblioteki=[str(Path(b).resolve()) for b in biblioteki or []])]
         start = time.monotonic()
         przekroczono = False
         with open(roboczy / "wyjscie.txt", "w+b") as plik_wyjscia:
@@ -395,8 +401,12 @@ def uruchom_pytest(drzewo: Path, limit_czasu: int = 120, uid: Optional[int] = No
 
 # --- Kolejka zadan dla odizolowanego procesu testujacego ---
 
-def zlec_w_kolejce(kolejka: Path, drzewo: Path, limit_czasu: int, czekaj_dodatkowo: int = 120) -> dict:
-    """Kopiuje drzewo testow do katalogu kolejki i czeka na wynik od procesu testujacego."""
+def zlec_w_kolejce(kolejka: Path, drzewo: Path, limit_czasu: int, czekaj_dodatkowo: int = 120,
+                   biblioteki: Optional[str] = None) -> dict:
+    """Kopiuje drzewo testow do katalogu kolejki i czeka na wynik od procesu testujacego.
+
+    biblioteki: katalog bibliotek zestawu wzgledem kolejki (wynik biblioteki.przygotuj).
+    """
     zadanie = Path(kolejka) / uuid.uuid4().hex
     shutil.copytree(drzewo, zadanie / "kod", ignore=shutil.ignore_patterns(*POMIJANE_KATALOGI))
     for sciezka in [zadanie, *zadanie.rglob("*")]:
@@ -404,7 +414,7 @@ def zlec_w_kolejce(kolejka: Path, drzewo: Path, limit_czasu: int, czekaj_dodatko
             os.chmod(sciezka, 0o755 if sciezka.is_dir() else 0o644)
         except OSError:
             pass
-    (zadanie / "zadanie.json").write_text(json.dumps({"limit_czasu": limit_czasu}))
+    (zadanie / "zadanie.json").write_text(json.dumps({"limit_czasu": limit_czasu, "biblioteki": biblioteki}))
     (zadanie / "gotowe").write_text("1")
     koniec = time.monotonic() + limit_czasu + czekaj_dodatkowo
     wynik_plik = zadanie / "wynik.json"
@@ -436,7 +446,9 @@ def obsluz_kolejke(kolejka: Path, uid: Optional[int] = None) -> Optional[str]:
                 os.chmod(kopia, 0o755)  # konto testowe musi moc wejsc do katalogu z kodem
                 drzewo = Path(kopia) / "kod"
                 shutil.copytree(zadanie / "kod", drzewo, symlinks=False)
-                wynik = uruchom_pytest(drzewo, int(parametry.get("limit_czasu", 120)), uid)
+                dodatkowe = biblioteki_zestawu.sciezka_w_kolejce(kolejka, parametry.get("biblioteki"))
+                wynik = uruchom_pytest(drzewo, int(parametry.get("limit_czasu", 120)), uid,
+                                       [dodatkowe] if dodatkowe else None)
         except Exception as blad:  # wynik zawsze musi trafic do zlecajacego
             wynik = {"uruchomiono": False, "blad": f"Błąd procesu testującego: {blad}"}
         tymczasowy = zadanie / f"wynik.{uuid.uuid4().hex}.tmp"

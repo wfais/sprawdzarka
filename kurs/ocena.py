@@ -31,7 +31,7 @@ from django.db import close_old_connections, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from . import oceniacze, uruchamianie, uslugi
+from . import biblioteki, oceniacze, uruchamianie, uslugi
 from .github import klient as gh
 from .models import Ewaluacja, OcenaZadania, OpiniaModelu, Precedens, Zadanie, Zgloszenie
 
@@ -430,14 +430,23 @@ def _precedensy(zestaw) -> list[str]:
 
 # --- Testy ---
 
-def uruchom_testy(kod: Path) -> dict:
+def uruchom_testy(kod: Path, baza: Optional[Path] = None) -> dict:
+    """Testy w drzewie kod; biblioteki z requirements.txt stanu startowego (baza) sa doinstalowywane."""
     tryb = settings.SPRAWDZARKA_TESTY
     if tryb == "wylaczone":
         return {"uruchomiono": False, "powod": "uruchamianie testów jest wyłączone w konfiguracji"}
+    korzen = settings.SPRAWDZARKA_KOLEJKA if tryb == "kolejka" else settings.DANE_DIR
+    try:
+        nazwa = biblioteki.przygotuj(baza, korzen) if baza else None
+    except biblioteki.BladBibliotek as blad:
+        # bez bibliotek testy nie maja sensu, a modele ocenialyby na prozno
+        raise BladOceny(str(blad)) from None
     if tryb == "kolejka":
         settings.SPRAWDZARKA_KOLEJKA.mkdir(parents=True, exist_ok=True)
-        return uruchamianie.zlec_w_kolejce(settings.SPRAWDZARKA_KOLEJKA, kod, settings.SPRAWDZARKA_LIMIT_TESTOW)
-    return uruchamianie.uruchom_pytest(kod, settings.SPRAWDZARKA_LIMIT_TESTOW)
+        return uruchamianie.zlec_w_kolejce(settings.SPRAWDZARKA_KOLEJKA, kod, settings.SPRAWDZARKA_LIMIT_TESTOW,
+                                           biblioteki=nazwa)
+    return uruchamianie.uruchom_pytest(kod, settings.SPRAWDZARKA_LIMIT_TESTOW,
+                                       biblioteki=[korzen / nazwa] if nazwa else None)
 
 
 # --- Kolejka ewaluacji ---
@@ -607,7 +616,7 @@ def _przetworz(ewaluacja: Ewaluacja) -> None:
         if testy_bazy and potrzebne_testy:
             drzewo = roboczy / "testy"
             dziennik = uruchamianie.przygotuj_drzewo_testow(baza, kod, drzewo, zestaw.lista_wzorcow())
-            wynik_testow = uruchom_testy(drzewo)
+            wynik_testow = uruchom_testy(drzewo, baza)
             wynik_testow["zmiany"] = dziennik
             wynik_testow["pliki_testow"] = testy_bazy
             if wynik_testow.get("uruchomiono"):

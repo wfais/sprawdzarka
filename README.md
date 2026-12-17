@@ -242,7 +242,12 @@ Serwer musi mieć domenę wskazującą na niego i otwarte porty 80 i 443.
 Test w Dockerze na własnym komputerze (bez domeny i HTTPS): `docker compose up -d --build`, panel pod `http://localhost:8000/panel/`
 (dostęp z sieci lokalnej: `ADRES_WEB=0.0.0.0` w `.env`).
 
-Biblioteki potrzebne kodowi studentów podczas testów dopisz do `requirements-tester.txt` i przebuduj obraz.
+Biblioteki potrzebne kodowi studentów podczas testów Sprawdzarka bierze z pliku `requirements.txt` repozytorium
+zestawu (wersja ze stanu startowego, zmiany studenta nie mają znaczenia). Pakiety, których nie ma w obrazie, instaluje
+raz, przy pierwszej ocenie, do katalogu `_biblioteki` w kolejce testów, a tester (bez sieci) dołącza go na końcu ścieżki
+importu. Zestawy z tą samą listą brakujących pakietów korzystają z jednej instalacji. Gdy instalacja się nie uda
+(np. literówka w nazwie pakietu), ocena kończy się błędem z nazwami pakietów, zanim praca trafi do modeli.
+Do `requirements-tester.txt` dopisz tylko biblioteki, które mają być w obrazie na stałe, i przebuduj obraz.
 
 ## Narzędzia
 
@@ -274,6 +279,7 @@ kurs/uslugi.py        akceptacja, synchronizacja, zerowanie, zamykanie z oceną
 kurs/ocena.py         testy + modele + konsensus + kalibracja
 kurs/oceniacze.py     dostawcy modeli (Anthropic, OpenAI, xAI, Google Gemini, OpenRouter, demo)
 kurs/uruchamianie.py  pytest w izolacji (bez Django), kolejka dla procesu testującego
+kurs/biblioteki.py    biblioteki z requirements.txt zestawu doinstalowywane dla testów
 kurs/github/          klient API GitHub i operacje git
 narzedzia/            tester.py (proces testujący), pobierz_repozytoria.py
 ```
