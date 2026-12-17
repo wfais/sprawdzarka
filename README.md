@@ -250,6 +250,8 @@ raz, przy pierwszej ocenie, do katalogu `_biblioteki` w kolejce testów, a teste
 importu. Zestawy z tą samą listą brakujących pakietów korzystają z jednej instalacji. Gdy instalacja się nie uda
 (np. literówka w nazwie pakietu), ocena kończy się błędem z nazwami pakietów, zanim praca trafi do modeli.
 Do `requirements-tester.txt` dopisz tylko biblioteki, które mają być w obrazie na stałe, i przebuduj obraz.
+Obraz zawiera biblioteki systemowe potrzebne pakietowi `opencv-python` (także jako zależności `mediapipe`),
+dlatego `import cv2` działa w testach bez zmian w zestawie.
 
 ## Narzędzia
 
