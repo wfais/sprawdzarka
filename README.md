@@ -129,6 +129,8 @@ Gałąź `feedback` jest chroniona regułą repozytorium, więc student nie scal
 2. Ocena pobiera oceniany stan repozytorium studenta, **przywraca Twoje testy** (student nie podmieni testów ani konfiguracji pytest)
    i uruchamia `pytest`. Na serwerze robi to osobny proces bez dostępu do sieci, bazy i kluczy.
 3. Każdy skonfigurowany model ocenia niezależnie każde zadanie (punkty, uzasadnienie, komentarz, uwagi do linii kodu).
+   Teksty dla studenta (komentarz, uwagi do linii) modele piszą w formie bezosobowej z bezokolicznikiem
+   („Dodać podpisy osi.”), bez zwracania się do studenta na „ty” i bez kalk z angielskiego, bez polskich znaków.
    Modele i ich poziom rozumowania ustawiasz w `.env`, np.
    `OCENIAJACE_MODELE=anthropic:claude-opus-5-5@xhigh,openai:gpt-6.2-sol@xhigh+pro,xai:grok-4.7` (po `@`: none, minimal,
    low, medium, high, xhigh, max; które poziomy przyjmuje model, sprawdza dostawca; dla OpenAI po `+` tryb `pro`,
@@ -255,6 +257,8 @@ Do `requirements-tester.txt` dopisz tylko biblioteki, które mają być w obrazi
   pobiera repozytoria grupy na dysk (listę daje przycisk „Lista repozytoriów”), opcjonalnie uruchamia po kolei programy studentów,
   np. gry z interfejsem graficznym.
 - `python manage.py ocen --przydzial N [--wymus]`: ocena automatyczna z wiersza poleceń.
+- `python manage.py przeredaguj_komentarze --przydzial N [--przydzial M ...]`: przeredagowanie komentarzy
+  i uwag dla studentów w ocenionych, jeszcze niewysłanych pracach według tych zasad (punkty bez zmian).
 - `/admin/`: techniczny panel Django do ręcznej poprawy dowolnych danych.
 
 ## Testy

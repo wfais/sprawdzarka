@@ -721,3 +721,72 @@ def test_pamiec_podreczna_dostawcow(settings):
     # Bez czesci wspolnej zapytania wygladaja jak dawniej
     oceniacze.zapytaj(oceniacze.Model.z_napisu("xai:grok-4.7"), "sys", "praca")
     assert "x-grok-conv-id" not in responses.calls[3].request.headers
+
+
+def test_styl_tekstow_dla_studenta_w_poleceniu():
+    assert "bezokolicznik" in ocena.FORMAT and "drugiej osobie" in ocena.FORMAT
+    assert "figura" in ocena.FORMAT and "BEZ polskich znaków" in ocena.FORMAT
+
+
+def _redakcja(monkeypatch, zmien=lambda k, v: "Nalezy poprawic: " + v + " ą"):
+    zapytania = []
+
+    def zapytaj(model, system, tresc, max_tokeny=None, wspolne=""):
+        zapytania.append(tresc)
+        teksty = json.loads(tresc[tresc.rindex('{"teksty"'):])["teksty"]
+        return oceniacze.Odpowiedz(json.dumps({"teksty": {k: zmien(k, v) for k, v in teksty.items()}}), 100, 50, 0.1)
+
+    monkeypatch.setattr(oceniacze, "zapytaj", zapytaj)
+    return zapytania
+
+
+def test_przeredagowanie_komentarzy_i_uwag(zgloszenie, modele, monkeypatch):
+    ewaluacja = ocen(zgloszenie)
+    punkty = [(o.kod, o.punkty_koncowe) for o in ewaluacja.oceny_zadan.all()]
+    zapytania = _redakcja(monkeypatch)
+    zmienione = ocena.przeredaguj_komentarze(ewaluacja, oceniacze.Model("anthropic", "model-a"))
+    ewaluacja.refresh_from_db()
+    assert len(zapytania) == 1 and "bezokolicznik" in zapytania[0]
+    assert zmienione == 3  # dwa komentarze i jedna (powtarzajaca sie) uwaga
+    assert all(o.komentarz.startswith("Nalezy poprawic: komentarz") and o.komentarz.endswith(" a")
+               for o in ewaluacja.oceny_zadan.all())
+    assert ewaluacja.komentarz.splitlines()[0] == ocena.zloz_komentarz(ewaluacja).splitlines()[0]
+    assert "Nalezy poprawic: komentarz ZADANIE1" in ewaluacja.komentarz
+    assert {u["tekst"] for u in ocena.uwagi_do_linii(ewaluacja)} == {"Nalezy poprawic: warunek a > 0 jest zbedny a"}
+    assert [(o.kod, o.punkty_koncowe) for o in ewaluacja.oceny_zadan.all()] == punkty
+
+
+def test_przeredagowanie_bez_kompletu_odpowiedzi_niczego_nie_zmienia(zgloszenie, modele, monkeypatch):
+    ewaluacja = ocen(zgloszenie)
+    przed = ewaluacja.komentarz
+    zapytaj_niepelne = lambda *a, **k: oceniacze.Odpowiedz(json.dumps({"teksty": {"uwaga_1": "x"}}), 1, 1, 0.1)  # noqa: E731
+    monkeypatch.setattr(oceniacze, "zapytaj", zapytaj_niepelne)
+    with pytest.raises(ocena.BladOceny):
+        ocena.przeredaguj_komentarze(ewaluacja, oceniacze.Model("anthropic", "model-a"))
+    ewaluacja.refresh_from_db()
+    assert ewaluacja.komentarz == przed
+
+
+def test_przeredagowanie_zostawia_komentarz_prowadzacego(zgloszenie, modele, monkeypatch):
+    ewaluacja = ocen(zgloszenie)
+    ewaluacja.komentarz = "Komentarz napisany recznie przez prowadzacego."
+    ewaluacja.save()
+    _redakcja(monkeypatch)
+    ocena.przeredaguj_komentarze(ewaluacja, oceniacze.Model("anthropic", "model-a"))
+    ewaluacja.refresh_from_db()
+    assert ewaluacja.komentarz == "Komentarz napisany recznie przez prowadzacego."
+    assert ewaluacja.oceny_zadan.first().komentarz.startswith("Nalezy poprawic")
+
+
+def test_polecenie_przeredaguj_komentarze(zgloszenie, modele, monkeypatch):
+    from io import StringIO
+
+    from django.core.management import call_command
+    ewaluacja = ocen(zgloszenie)
+    _redakcja(monkeypatch)
+    wyjscie = StringIO()
+    call_command("przeredaguj_komentarze", "--przydzial", str(zgloszenie.przydzial_id), "--rownolegle", "1",
+                 stdout=wyjscie)
+    assert "Ewa Lis: zmienionych tekstow 3" in wyjscie.getvalue()
+    ewaluacja.refresh_from_db()
+    assert "Nalezy poprawic" in ewaluacja.komentarz
