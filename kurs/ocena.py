@@ -873,12 +873,22 @@ def _rozdziel_punkty(suma: Decimal, ile: int, krok: Decimal) -> list[Decimal]:
     return punkty
 
 
+MAKS_KRYTERIA = 20_000
+
+
+def _bez_uciecia(tekst: str, limit: int = MAKS_KRYTERIA) -> str:
+    """Caly fragment tresci zadania; tylko wyjatkowo dlugi skracany na granicy linii, z wyraznym dopiskiem."""
+    if len(tekst) <= limit:
+        return tekst
+    return tekst[:tekst.rfind("\n", 0, limit)].rstrip() + "\n(dalsza część treści zadania w treści zestawu)"
+
+
 def zadania_z_katalogow(pliki: list[str], tresc: str, punkty_max: Decimal, krok: Decimal) -> list[dict]:
     """Propozycja zadan z ukladu repozytorium: kazdy katalog ZADANIEn (zadanie_n, task_n...) to jedno zadanie.
 
     Punkty: z tresci zestawu ("Zadanie 2 (1,5 pkt)"), a gdy jej brak, rowny podzial punktow zestawu.
     Sposob oceny: "testy i modele", gdy w katalogu sa testy, w przeciwnym razie "tylko modele".
-    Kryteria: fragment tresci zestawu dotyczacy zadania (gdy tresc jest dostepna).
+    Kryteria: caly fragment tresci zestawu dotyczacy zadania (gdy tresc jest dostepna), bez ucinania w pol zdania.
     """
     katalogi: dict[str, list[str]] = {}
     for sciezka in pliki:
@@ -907,7 +917,7 @@ def zadania_z_katalogow(pliki: list[str], tresc: str, punkty_max: Decimal, krok:
     naglowki = list(_NAGLOWEK_ZADANIA.finditer(tresc or ""))
     for i, naglowek in enumerate(naglowki):
         koniec = naglowki[i + 1].start() if i + 1 < len(naglowki) else len(tresc)
-        fragmenty.setdefault(int(naglowek.group(1)), tresc[naglowek.start():koniec].strip()[:3000])
+        fragmenty.setdefault(int(naglowek.group(1)), _bez_uciecia(tresc[naglowek.start():koniec].strip()))
 
     return [
         {

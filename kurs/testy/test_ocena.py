@@ -470,6 +470,17 @@ def test_zadania_z_katalogow_punkty_i_kryteria_z_tresci():
     assert zadania[2]["kryteria"].startswith("Zadanie 3") and "tkinter" in zadania[2]["kryteria"]
 
 
+def test_kryteria_z_tresci_bez_ucinania():
+    dlugi = "Zadanie 1. Dluga tresc 1 pkt\n" + "\n".join(f"wymaganie {i}: opis" for i in range(400)) + "\nWymagania formalne: koniec"
+    tresc = dlugi + "\nZadanie 2. Krotkie 1 pkt\nopis"
+    zadania = ocena.zadania_z_katalogow(UKLAD, tresc, D(2), D("0.25"))
+    assert len(dlugi) > 3000 and zadania[0]["kryteria"] == dlugi
+    assert zadania[1]["kryteria"] == "Zadanie 2. Krotkie 1 pkt\nopis"
+    # Wyjatkowo dlugi fragment: skrocony na granicy linii, z dopiskiem
+    skrocony = ocena._bez_uciecia("linia\n" * 10, limit=20)
+    assert skrocony.startswith("linia\nlinia\nlinia") and skrocony.endswith("(dalsza część treści zadania w treści zestawu)")
+
+
 def test_rowny_podzial_w_krokach():
     assert ocena._rozdziel_punkty(D(5), 3, D("0.25")) == [D("1.75"), D("1.75"), D("1.5")]
     assert sum(ocena._rozdziel_punkty(D(10), 7, D("0.25"))) == D(10)
