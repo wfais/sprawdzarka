@@ -424,6 +424,28 @@ def sha_galezi(pelna: str, ref: str = "HEAD") -> str:
     return zapytanie("GET", f"/repos/{pelna}/commits/{ref}")["sha"]
 
 
+def glowa_galezi(pelna: str, galaz: str) -> Optional[dict]:
+    """Biezacy stan galezi odczytany wprost z repozytorium (niezaleznie od powiadomien GitHub).
+
+    Zwraca {"sha", "czas" (data commita), "autor", "autor_id"} albo None, gdy galezi nie ma.
+    """
+    try:
+        dane = zapytanie("GET", f"/repos/{pelna}/commits/{galaz}")
+    except BladGitHub as blad:
+        if blad.status in (404, 409, 422):
+            return None
+        raise
+    commit = dane.get("commit") or {}
+    data = (commit.get("committer") or {}).get("date") or (commit.get("author") or {}).get("date")
+    konto = dane.get("author") or dane.get("committer") or {}
+    return {
+        "sha": dane["sha"],
+        "czas": datetime.fromisoformat(data.replace("Z", "+00:00")) if data else None,
+        "autor": konto.get("login", ""),
+        "autor_id": konto.get("id"),
+    }
+
+
 def czy_zawiera(pelna: str, sha: str, ref: str) -> bool:
     """Czy galaz ref zawiera commit sha (np. czy student scalil poprawke)."""
     dane = zapytanie("GET", f"/repos/{pelna}/compare/{sha}...{ref}")
