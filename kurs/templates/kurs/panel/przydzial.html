@@ -20,6 +20,9 @@
     <form method="post" action="{% url 'panel:przydzial_odswiez' przydzial.pk %}" class="w-linii">{% csrf_token %}
       <button type="submit" data-czekaj="Odświeżam">Odśwież z GitHub</button>
     </form>
+    <form method="post" action="{% url 'panel:przydzial_zweryfikuj' przydzial.pk %}" class="w-linii">{% csrf_token %}
+      <button type="submit" data-czekaj="Odczytuję repozytoria" title="Odczytuje wprost stan każdego repozytorium, niezależnie od powiadomień GitHub">Zweryfikuj repozytoria</button>
+    </form>
     <form method="post" action="{% url 'panel:przydzial_ocen' przydzial.pk %}" class="w-linii"
           data-potwierdz="Ocenić wszystkie oddane prace, które nie mają aktualnej oceny (także po zmianie zadań lub modeli)?">{% csrf_token %}
       <button type="submit" class="glowny" data-czekaj="Dodaję do kolejki">Oceń</button>

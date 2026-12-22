@@ -972,6 +972,42 @@ def przydzial_odswiez(request, pk):
 
 @prowadzacy
 @require_POST
+def przydzial_zweryfikuj(request, pk):
+    """Bezposrednie odczytanie stanu wszystkich repozytoriow grupy (niezaleznie od powiadomien GitHub)."""
+    przydzial = get_object_or_404(Przydzial, pk=pk)
+    if przydzial.w_poligonie:
+        messages.info(request, "Poligon: repozytoria są fikcyjne, nie ma czego odczytywać.")
+        return redirect("panel:przydzial", pk=pk)
+    sprawdzone, wykryte, bledy = uslugi.zweryfikuj(
+        przydzial.zgloszenia.filter(status=Zgloszenie.Status.GOTOWE).select_related("student", "przydzial"))
+    _komunikat_weryfikacji(request, sprawdzone, wykryte, bledy)
+    return redirect("panel:przydzial", pk=pk)
+
+
+def _komunikat_weryfikacji(request, sprawdzone, wykryte, bledy):
+    if wykryte:
+        messages.warning(request, f"Sprawdzono repozytoria: {sprawdzone}. Wykryto wypchnięcia, których GitHub nie zgłosił: "
+                         + ", ".join(str(z.student) for z in wykryte) + ". Stany prac przeliczono, sprawdź je i oceń.")
+    else:
+        messages.success(request, f"Sprawdzono repozytoria: {sprawdzone}. Wszystkie wypchnięcia były zarejestrowane.")
+    if bledy:
+        messages.error(request, "Nie udało się sprawdzić: " + "; ".join(bledy[:5]))
+
+
+@prowadzacy
+@require_POST
+def zgloszenie_zweryfikuj(request, pk):
+    zgl = _zgloszenie(pk)
+    if zgl.przydzial.w_poligonie:
+        messages.info(request, "Poligon: repozytorium jest fikcyjne, nie ma czego odczytywać.")
+        return redirect("panel:zgloszenie", pk=pk)
+    sprawdzone, wykryte, bledy = uslugi.zweryfikuj([zgl])
+    _komunikat_weryfikacji(request, sprawdzone, wykryte, bledy)
+    return redirect("panel:zgloszenie", pk=pk)
+
+
+@prowadzacy
+@require_POST
 def przydzial_wyslij_oceny(request, pk):
     """Zbiorcze wyslanie ocen automatycznych zaznaczonym studentom (zawsze z decyzji prowadzacego).
 
@@ -1469,7 +1505,14 @@ def przydzial_ocen(request, pk):
     przydzial = get_object_or_404(Przydzial, pk=pk)
     wymus = request.POST.get("wymus") == "1"
     licznik = 0
-    for zgl in przydzial.zgloszenia.filter(status=Zgloszenie.Status.GOTOWE, pr_zamkniety=False).exclude(sha_oceniany=""):
+    for zgl in przydzial.zgloszenia.filter(status=Zgloszenie.Status.GOTOWE, pr_zamkniety=False):
+        # Takze prace "nieoddane": GitHub mogl nie zglosic wypchniecia
+        try:
+            uslugi.sprawdz_przed_ocena(zgl)
+        except uslugi.BLEDY as blad:
+            log.warning("Sprawdzenie galezi %s nieudane: %s", zgl.pk, blad)
+        if not zgl.sha_oceniany:
+            continue
         przed = zgl.ewaluacje.count()
         if ocena.zakolejkuj(zgl, wymus=wymus) and zgl.ewaluacje.count() > przed:
             licznik += 1
@@ -1487,6 +1530,10 @@ def przydzial_ocen(request, pk):
 @require_POST
 def zgloszenie_ocen(request, pk):
     zgl = _zgloszenie(pk)
+    try:
+        uslugi.sprawdz_przed_ocena(zgl)
+    except uslugi.BLEDY as blad:
+        log.warning("Sprawdzenie galezi %s nieudane: %s", zgl.pk, blad)
     ewaluacja = ocena.zakolejkuj(zgl, wymus=request.POST.get("wymus") == "1")
     if ewaluacja is None:
         messages.error(request, "Brak oddanego kodu do oceny.")

@@ -413,6 +413,9 @@ class Zgloszenie(models.Model):
     sha_teraz = models.CharField(max_length=40, blank=True)
     ostatnie_wypchniecie = models.DateTimeField(null=True, blank=True)
     przeliczono = models.DateTimeField(null=True, blank=True)
+    # Ostatnie bezposrednie sprawdzenie galezi glownej repozytorium (niezalezne od powiadomien GitHub)
+    galaz_sha = models.CharField(max_length=40, blank=True, default="")
+    galaz_sprawdzono = models.DateTimeField(null=True, blank=True)
     do_przeliczenia = models.BooleanField(default=True)
     sha_readme = models.CharField(max_length=40, blank=True)
     # Zmiany studenta w plikach testow, ich danych i konfiguracji pytest wzgledem stanu startowego
@@ -551,6 +554,9 @@ class Wypchniecie(models.Model):
     class Zrodlo(models.TextChoices):
         WEBHOOK = "webhook", "powiadomienie"
         AKTYWNOSC = "aktywnosc", "dziennik aktywności"
+        # Wypchniecie, ktorego GitHub nie zglosil (ani powiadomienie, ani dziennik aktywnosci),
+        # wykryte przez porownanie biezacego stanu galezi z rejestrem
+        STAN_GALEZI = "stan_galezi", "stan gałęzi (GitHub nie zgłosił)"
 
     repo_id = models.BigIntegerField(db_index=True)
     repo_nazwa = models.CharField(max_length=200)

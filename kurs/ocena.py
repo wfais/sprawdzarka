@@ -529,8 +529,13 @@ def przetworz_kolejke(limit: int = 3) -> int:
 
 
 def zakolejkuj_po_terminach() -> int:
-    """Automatyczna ocena po terminie ostatecznym dla zestawow z wlaczona opcja."""
+    """Automatyczna ocena po terminie ostatecznym dla zestawow z wlaczona opcja.
+
+    Najpierw wszystkie repozytoria po terminie sa sprawdzane wprost (takze prace bez zarejestrowanego kodu),
+    a ocenione zostaja tylko zgloszenia sprawdzone po swoim terminie ostatecznym.
+    """
     teraz = timezone.now()
+    uslugi.zweryfikuj_po_terminach(teraz)
     licznik = 0
     for zgloszenie in Zgloszenie.objects.filter(
         status=Zgloszenie.Status.GOTOWE, przydzial__auto_ocena=True, przydzial__termin_twardy__lt=teraz,
@@ -539,6 +544,8 @@ def zakolejkuj_po_terminach() -> int:
         przydzial__zestaw__kurs__rok__poligon=True).select_related("przydzial"):
         if zgloszenie.termin_twardy > teraz or zgloszenie.przeliczono is None or zgloszenie.przeliczono < zgloszenie.termin_twardy:
             continue
+        if zgloszenie.galaz_sprawdzono is None or zgloszenie.galaz_sprawdzono < zgloszenie.termin_twardy:
+            continue  # repozytorium jeszcze nie sprawdzone wprost po terminie
         if not zgloszenie.ewaluacje.filter(sha=zgloszenie.sha_oceniany).exists():
             zakolejkuj(zgloszenie)
             licznik += 1
@@ -882,6 +889,11 @@ def wyslij_ocene(ewaluacja: Ewaluacja) -> Optional[str]:
         return "ocena nie jest gotowa"
     if ewaluacja.zatwierdzona or zgloszenie.pr_zamkniety:
         return "ocena już wysłana"
+    # Ostatnie sprawdzenie galezi przed wyslaniem: wypchniecie, ktorego GitHub nie zglosil, zmienia oceniany stan
+    try:
+        uslugi.sprawdz_przed_ocena(zgloszenie)
+    except uslugi.BLEDY as blad:
+        return f"nie udało się sprawdzić repozytorium: {blad}"
     if ewaluacja.sha != zgloszenie.sha_oceniany:
         return "ocena nieaktualna (student zmienił oceniany stan), oceń ponownie"
     if ewaluacja.konfiguracja != odcisk_konfiguracji(zgloszenie.przydzial.zestaw):

@@ -711,3 +711,169 @@ def test_polecenie_diagnoza(github, przydzial, monkeypatch):
     call_command("diagnoza", stdout=wyjscie)
     assert "Zdarzenia aplikacji: (brak)  UWAGA: GitHub nie wysyła powiadomień" in wyjscie.getvalue()
     assert "w bazie: tak" in tekst and "proba" in tekst and "w bazie: NIE" in tekst
+
+
+# --- Wypchniecia, ktorych GitHub nie zglosil (wykrycie po stanie galezi) ---
+
+def _po_terminie(przydzial):
+    teraz = timezone.now()
+    przydzial.termin_miekki = teraz - timedelta(days=2)
+    przydzial.termin_twardy = teraz - timedelta(days=1)
+    przydzial.save()
+    return teraz
+
+
+@pytest.mark.django_db
+def test_wypchniecie_bez_powiadomienia_wykryte_po_stanie_galezi(github, przydzial):
+    """Praca oddana w terminie, o ktorej GitHub nie wyslal powiadomienia ani nie zapisal jej w dzienniku."""
+    z = _zgloszenie_gotowe(przydzial, github)
+    teraz = _po_terminie(przydzial)
+    github.glowy[z.repo_nazwa] = {"sha": "d" * 40, "czas": teraz - timedelta(days=4), "autor": "jank",
+                                  "autor_id": z.student.github_id}
+    github.porownania = {("b" * 40, "d" * 40): ["ZADANIE1/main.py"]}
+    assert uslugi.sprawdz_galaz(z)
+    w = Wypchniecie.objects.get(repo_id=z.repo_id, sha_po="d" * 40)
+    assert w.zrodlo == Wypchniecie.Zrodlo.STAN_GALEZI
+    assert w.sha_przed == "c" * 40 and w.czas == teraz - timedelta(days=4)
+    uslugi.przelicz(z)
+    z.refresh_from_db()
+    assert z.sha_oceniany == "d" * 40
+    assert z.sugerowany_mnoznik == Decimal("1")
+    assert "wykryte po stanie gałęzi" in z.stan_opis
+    assert not uslugi.sprawdz_galaz(z)
+
+
+@pytest.mark.django_db
+def test_czas_wykrytego_wypchniecia_nie_wczesniej_niz_poprzednie_sprawdzenie(github, przydzial):
+    """Data commita moze byc dawna (commit lokalny), a wypchniecie pozniejsze: liczy sie poprzednie sprawdzenie."""
+    z = _zgloszenie_gotowe(przydzial, github)
+    teraz = _po_terminie(przydzial)
+    sprawdzono = teraz - timedelta(hours=20)
+    Zgloszenie.objects.filter(pk=z.pk).update(galaz_sha="c" * 40, galaz_sprawdzono=sprawdzono)
+    z.refresh_from_db()
+    github.glowy[z.repo_nazwa] = {"sha": "d" * 40, "czas": teraz - timedelta(days=4), "autor": "jank",
+                                  "autor_id": z.student.github_id}
+    github.porownania = {("b" * 40, "d" * 40): ["ZADANIE1/main.py"], ("c" * 40, "d" * 40): ["ZADANIE1/main.py"]}
+    assert uslugi.sprawdz_galaz(z)
+    assert Wypchniecie.objects.get(repo_id=z.repo_id, sha_po="d" * 40).czas == sprawdzono
+    uslugi.przelicz(z)
+    z.refresh_from_db()
+    assert z.sugerowany_mnoznik == Decimal("0")
+
+
+@pytest.mark.django_db
+def test_wpis_github_zastepuje_wypchniecie_wykryte_po_stanie_galezi(github, przydzial):
+    z = _zgloszenie_gotowe(przydzial, github)
+    teraz = _po_terminie(przydzial)
+    github.glowy[z.repo_nazwa] = {"sha": "d" * 40, "czas": teraz - timedelta(days=4), "autor": "jank",
+                                  "autor_id": z.student.github_id}
+    uslugi.sprawdz_galaz(z)
+    # Spozniony wpis z dziennika aktywnosci z innym stanem poprzednim i z czasem zarejestrowanym przez GitHub
+    uslugi.zapisz_wypchniecie(z.repo_id, z.repo_nazwa, "refs/heads/main", "e" * 40, "d" * 40,
+                              teraz - timedelta(hours=12), "jank", Wypchniecie.Zrodlo.AKTYWNOSC,
+                              autor_id=z.student.github_id)
+    wpisy = list(Wypchniecie.objects.filter(repo_id=z.repo_id, sha_po="d" * 40))
+    assert [w.zrodlo for w in wpisy] == [Wypchniecie.Zrodlo.AKTYWNOSC]
+    # Ten sam klucz: wpis wykryty po stanie galezi dostaje czas i zrodlo z GitHub
+    github.glowy[z.repo_nazwa] = {"sha": "f" * 40, "czas": teraz - timedelta(days=3), "autor": "jank",
+                                  "autor_id": z.student.github_id}
+    uslugi.sprawdz_galaz(z)
+    uslugi.zapisz_wypchniecie(z.repo_id, z.repo_nazwa, "refs/heads/main", "d" * 40, "f" * 40,
+                              teraz - timedelta(hours=2), "jank", Wypchniecie.Zrodlo.WEBHOOK,
+                              autor_id=z.student.github_id)
+    w = Wypchniecie.objects.get(repo_id=z.repo_id, sha_po="f" * 40)
+    assert w.zrodlo == Wypchniecie.Zrodlo.WEBHOOK and w.czas == teraz - timedelta(hours=2)
+
+
+@pytest.mark.django_db
+def test_stan_startowy_galezi_nie_jest_wypchnieciem(github, przydzial):
+    z = _zgloszenie_gotowe(przydzial, github)
+    github.glowy[z.repo_nazwa] = {"sha": "c" * 40, "czas": timezone.now(), "autor": "sprawdzarka", "autor_id": 1}
+    assert not uslugi.sprawdz_galaz(z)
+    assert not Wypchniecie.objects.filter(repo_id=z.repo_id, sha_po="c" * 40).exists()
+
+
+@pytest.mark.django_db
+def test_synchronizacja_robota_nie_odczytuje_galezi(github, przydzial):
+    """Robot nie sprawdza stanu galezi w kazdym cyklu: tylko po terminie, przed ocena i na zadanie."""
+    z = _zgloszenie_gotowe(przydzial, github)
+    github.glowy[z.repo_nazwa] = {"sha": "d" * 40, "czas": timezone.now(), "autor": "jank",
+                                  "autor_id": z.student.github_id}
+    uslugi.cykl_robota(pelny=True)
+    assert not Wypchniecie.objects.filter(repo_id=z.repo_id, sha_po="d" * 40).exists()
+    z.refresh_from_db()
+    assert z.galaz_sprawdzono is None
+
+
+@pytest.mark.django_db
+def test_weryfikacja_wszystkich_repozytoriow_po_terminie(github, przydzial):
+    z = _zgloszenie_gotowe(przydzial, github)
+    github.glowy[z.repo_nazwa] = {"sha": "d" * 40, "czas": timezone.now() - timedelta(days=4), "autor": "jank",
+                                  "autor_id": z.student.github_id}
+    github.porownania = {("b" * 40, "d" * 40): ["ZADANIE1/main.py"]}
+    assert uslugi.zweryfikuj_po_terminach() == 0  # przed terminem
+    _po_terminie(przydzial)
+    uslugi.cykl_robota(pelny=True)
+    z.refresh_from_db()
+    assert z.galaz_sprawdzono is not None and z.sha_oceniany == "d" * 40
+    assert uslugi.zweryfikuj_po_terminach() == 0  # juz sprawdzone po terminie
+
+
+@pytest.mark.django_db
+def test_weryfikacja_po_indywidualnym_terminie(github, przydzial):
+    z = _zgloszenie_gotowe(przydzial, github)
+    teraz = _po_terminie(przydzial)
+    Zgloszenie.objects.filter(pk=z.pk).update(wyjatek_termin_twardy=teraz + timedelta(days=2))
+    github.glowy[z.repo_nazwa] = {"sha": "c" * 40, "czas": teraz, "autor": "sprawdzarka", "autor_id": 1}
+    assert uslugi.zweryfikuj_po_terminach(teraz) == 0
+    assert uslugi.zweryfikuj_po_terminach(teraz + timedelta(days=3)) == 1
+
+
+@pytest.mark.django_db
+def test_ocena_automatyczna_czeka_na_weryfikacje_repozytorium(github, przydzial):
+    from kurs import ocena
+    from kurs.models import Ewaluacja
+
+    przydzial.auto_ocena = True
+    przydzial.save()
+    z = _zgloszenie_gotowe(przydzial, github)
+    teraz = _po_terminie(przydzial)
+    uslugi.przelicz(z)  # bez zarejestrowanego kodu
+    github.glowy[z.repo_nazwa] = {"sha": "d" * 40, "czas": teraz - timedelta(days=4), "autor": "jank",
+                                  "autor_id": z.student.github_id}
+    github.porownania = {("b" * 40, "d" * 40): ["ZADANIE1/main.py"]}
+    assert ocena.zakolejkuj_po_terminach() == 1
+    assert Ewaluacja.objects.filter(zgloszenie=z, sha="d" * 40).exists()
+
+
+@pytest.mark.django_db
+def test_przycisk_weryfikacji_repozytoriow(github, przydzial, prowadzacy, client):
+    from django.urls import reverse
+
+    z = _zgloszenie_gotowe(przydzial, github)
+    github.glowy[z.repo_nazwa] = {"sha": "d" * 40, "czas": timezone.now(), "autor": "jank",
+                                  "autor_id": z.student.github_id}
+    github.porownania = {("b" * 40, "d" * 40): ["ZADANIE1/main.py"]}
+    odp = client.post(reverse("panel:przydzial_zweryfikuj", args=[przydzial.pk]), follow=True)
+    tekst = odp.content.decode()
+    assert "Sprawdzono repozytoria: 1" in tekst and "których GitHub nie zgłosił" in tekst
+    assert Wypchniecie.objects.filter(repo_id=z.repo_id, sha_po="d" * 40,
+                                      zrodlo=Wypchniecie.Zrodlo.STAN_GALEZI).exists()
+    odp = client.post(reverse("panel:zgloszenie_zweryfikuj", args=[z.pk]), follow=True)
+    assert "Wszystkie wypchnięcia były zarejestrowane" in odp.content.decode()
+    assert "Zweryfikuj repozytoria" in client.get(reverse("panel:przydzial", args=[przydzial.pk])).content.decode()
+
+
+@pytest.mark.django_db
+def test_zamkniecie_bez_kodu_sprawdza_galaz(github, przydzial):
+    z = _zgloszenie_gotowe(przydzial, github)
+    teraz = _po_terminie(przydzial)
+    uslugi.przelicz(z)
+    github.glowy[z.repo_nazwa] = {"sha": "d" * 40, "czas": teraz - timedelta(days=4), "autor": "jank",
+                                  "autor_id": z.student.github_id}
+    github.porownania = {("b" * 40, "d" * 40): ["ZADANIE1/main.py"]}
+    powod = uslugi.zamknij_bez_kodu(z)
+    assert powod and "GitHub nie zgłosił" in powod
+    assert github.zamkniete == []
+    z.refresh_from_db()
+    assert z.sha_oceniany == "d" * 40

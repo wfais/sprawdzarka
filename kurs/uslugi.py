@@ -237,6 +237,15 @@ def zapisz_wypchniecie(repo_id, repo_nazwa, ref, sha_przed, sha_po, czas, autor,
     if not nowe and autor_id and not wpis.autor_id:
         Wypchniecie.objects.filter(pk=wpis.pk).update(autor_id=autor_id)
         nowe = True  # zmiana autora wplywa na przeliczenie
+    if zrodlo != Wypchniecie.Zrodlo.STAN_GALEZI:
+        # Czas zarejestrowany przez GitHub jest pewniejszy niz data commita z wykrycia po stanie galezi
+        if not nowe and wpis.zrodlo == Wypchniecie.Zrodlo.STAN_GALEZI:
+            Wypchniecie.objects.filter(pk=wpis.pk).update(czas=czas, zrodlo=zrodlo, autor=autor or wpis.autor,
+                                                          autor_id=autor_id or wpis.autor_id)
+            nowe = True
+        if Wypchniecie.objects.filter(repo_id=repo_id, ref=ref, sha_po=sha_po or ZERO_SHA,
+                                      zrodlo=Wypchniecie.Zrodlo.STAN_GALEZI).exclude(pk=wpis.pk).delete()[0]:
+            nowe = True
     if nowe:
         Zgloszenie.objects.filter(repo_id=repo_id).update(do_przeliczenia=True)
     return nowe
@@ -271,6 +280,10 @@ def synchronizuj(zgloszenie: Zgloszenie) -> int:
     """Uzupelnia rejestr wypchniec z dziennika aktywnosci GitHub (gdyby powiadomienie nie dotarlo)."""
     if not zgloszenie.repo_nazwa or not zgloszenie.repo_id or _w_poligonie(zgloszenie):
         return 0
+    return _synchronizuj_aktywnosc(zgloszenie)
+
+
+def _synchronizuj_aktywnosc(zgloszenie: Zgloszenie) -> int:
     nowe = 0
     for wpis in gh.aktywnosc(zgloszenie.repo_nazwa, _galaz()):
         if wpis.get("activity_type") == "branch_deletion" or not wpis.get("after"):
@@ -285,6 +298,92 @@ def synchronizuj(zgloszenie: Zgloszenie) -> int:
             autor_id=(wpis.get("actor") or {}).get("id"),
         )
     return nowe
+
+
+def sprawdz_galaz(zgloszenie: Zgloszenie) -> bool:
+    """Bezposrednie sprawdzenie galezi glownej repozytorium studenta, niezalezne od powiadomien GitHub.
+
+    GitHub potrafi nie zglosic wypchniecia wcale: bez powiadomienia i bez wpisu w dzienniku aktywnosci
+    (zdarzylo sie przy pracy oddanej w terminie, ktora przez to uznano za nieoddana). Gdy biezacy stan
+    galezi nie wystepuje w rejestrze wypchniec, zapisywane jest wypchniecie wykryte po stanie galezi.
+    Czas: data commita, ale nie wczesniej niz poprzednie sprawdzenie, w ktorym galaz wskazywala inny stan
+    (wypchniecie nastapilo dopiero po nim). Zwraca True, gdy dopisano wypchniecie.
+    """
+    if not zgloszenie.repo_nazwa or not zgloszenie.repo_id or _w_poligonie(zgloszenie):
+        return False
+    glowa = gh.glowa_galezi(zgloszenie.repo_nazwa, _galaz())
+    teraz = timezone.now()
+    if glowa is None:  # brak galezi glownej: nie ma czego oceniac, ale repozytorium zostalo sprawdzone
+        Zgloszenie.objects.filter(pk=zgloszenie.pk).update(galaz_sprawdzono=teraz)
+        zgloszenie.galaz_sprawdzono = teraz
+        return False
+    sha = glowa["sha"]
+    dopisano = False
+    znane = Wypchniecie.objects.filter(repo_id=zgloszenie.repo_id, ref=_ref_galezi())
+    if sha not in (zgloszenie.sha_poczatkowy, ZERO_SHA) and not znane.filter(sha_po=sha).exists():
+        czas = glowa["czas"] or teraz
+        if zgloszenie.galaz_sprawdzono and zgloszenie.galaz_sha and zgloszenie.galaz_sha != sha:
+            czas = max(czas, zgloszenie.galaz_sprawdzono)
+        czas = min(czas, teraz)
+        ostatnie = znane.exclude(sha_po=ZERO_SHA).order_by("-czas", "-id").first()
+        sha_przed = ostatnie.sha_po if ostatnie else (zgloszenie.sha_poczatkowy or ZERO_SHA)
+        dopisano = zapisz_wypchniecie(
+            zgloszenie.repo_id, zgloszenie.repo_nazwa, _ref_galezi(), sha_przed, sha, czas,
+            glowa.get("autor", ""), Wypchniecie.Zrodlo.STAN_GALEZI, autor_id=glowa.get("autor_id"),
+        )
+        if dopisano:
+            log.warning("Wypchniecie niezgloszone przez GitHub wykryte po stanie galezi: %s %s (czas %s)",
+                        zgloszenie.repo_nazwa, sha, czas)
+    Zgloszenie.objects.filter(pk=zgloszenie.pk).update(galaz_sha=sha, galaz_sprawdzono=teraz)
+    zgloszenie.galaz_sha, zgloszenie.galaz_sprawdzono = sha, teraz
+    return dopisano
+
+
+def sprawdz_przed_ocena(zgloszenie: Zgloszenie) -> bool:
+    """Sprawdzenie galezi i przeliczenie przed ocena lub wyslaniem oceny. Zwraca True, gdy stan sie zmienil."""
+    if sprawdz_galaz(zgloszenie):
+        przelicz(zgloszenie)
+        zgloszenie.refresh_from_db()
+        return True
+    return False
+
+
+def zweryfikuj(zgloszenia) -> tuple[int, list, list]:
+    """Bezposrednie sprawdzenie repozytoriow (stan galezi) i przeliczenie tam, gdzie wykryto zmiane.
+
+    Zwraca (liczba sprawdzonych, zgloszenia z wykrytym niezgloszonym wypchnieciem, bledy).
+    """
+    sprawdzone, wykryte, bledy = 0, [], []
+    for zgloszenie in zgloszenia:
+        try:
+            if sprawdz_przed_ocena(zgloszenie):
+                wykryte.append(zgloszenie)
+            sprawdzone += 1
+        except BLEDY as blad:
+            bledy.append(f"@{zgloszenie.student.login}: {blad}")
+    return sprawdzone, wykryte, bledy
+
+
+def zweryfikuj_po_terminach(teraz: Optional[datetime] = None) -> int:
+    """Po uplywie terminu ostatecznego (grupy albo indywidualnego) kazde repozytorium jest sprawdzane wprost,
+    niezaleznie od powiadomien GitHub, zanim praca zostanie oceniona albo uznana za nieoddana.
+
+    Sprawdzenie odbywa sie raz po terminie: zgloszenie sprawdzone po swoim terminie ostatecznym jest pomijane.
+    """
+    teraz = teraz or timezone.now()
+    od = teraz - timedelta(days=30)
+    kandydaci = (Zgloszenie.objects.filter(status=Zgloszenie.Status.GOTOWE, pr_zamkniety=False)
+                 .exclude(przydzial__zestaw__kurs__rok__zarchiwizowany=True)
+                 .exclude(przydzial__zestaw__kurs__rok__poligon=True)
+                 .filter(Q(przydzial__termin_twardy__lt=teraz) | Q(wyjatek_termin_twardy__lt=teraz))
+                 .filter(Q(przydzial__termin_twardy__gte=od) | Q(wyjatek_termin_twardy__gte=od))
+                 .select_related("przydzial", "student"))
+    do_sprawdzenia = [z for z in kandydaci if z.termin_twardy <= teraz
+                      and (z.galaz_sprawdzono is None or z.galaz_sprawdzono < z.termin_twardy)]
+    sprawdzone, wykryte, bledy = zweryfikuj(do_sprawdzenia)
+    for blad in bledy:
+        log.warning("Sprawdzenie repozytorium po terminie nieudane: %s", blad)
+    return sprawdzone
 
 
 # --- Przeliczanie terminow ---
@@ -397,6 +496,8 @@ def _przelicz_poligonu(zgloszenie: Zgloszenie) -> None:
 
 def _zapisz_wynik(zgloszenie: Zgloszenie, wynik, pushe, obce, niepewne) -> None:
     opis = wynik.opis
+    if any(getattr(p, "zrodlo", "") == Wypchniecie.Zrodlo.STAN_GALEZI for p in list(pushe) + list(obce)):
+        opis += " Wypchnięcie wykryte po stanie gałęzi (GitHub go nie zgłosił), czas z daty commita: sprawdź."
     if obce:
         opis += f" Pominięto wypchnięcia z innych kont niż konto studenta: {len(obce)}."
     if niepewne:
@@ -649,6 +750,8 @@ def cykl_robota(pelny: bool) -> None:
                   .exclude(przydzial__zestaw__kurs__rok__zarchiwizowany=True).exclude(przydzial__zestaw__kurs__rok__poligon=True)
                   .select_related("przydzial", "student"))
     if pelny:
+        # Po terminie ostatecznym: bezposrednie sprawdzenie kazdego repozytorium (GitHub moze nie zglosic wypchniecia)
+        zweryfikuj_po_terminach(teraz)
         # Synchronizacja i przeliczenie zestawow, ktorych termin ostateczny minal nie dawniej niz 30 dni temu
         zgloszenia = zgloszenia.filter(przydzial__termin_twardy__gte=teraz - timedelta(days=30), pr_zamkniety=False)
     else:
@@ -759,6 +862,9 @@ def zamknij_bez_kodu(zgloszenie: Zgloszenie) -> Optional[str]:
         return "ocena już wysłana"
     if zgloszenie.sha_oceniany:
         return "student oddał kod, potrzebna ocena automatyczna"
+    # Brak kodu wedlug rejestru wypchniec nie wystarcza: GitHub mogl nie zglosic wypchniecia
+    if sprawdz_przed_ocena(zgloszenie) and zgloszenie.sha_oceniany:
+        return "w repozytorium jest kod, którego GitHub nie zgłosił: zleć ocenę"
     if not bez_kodu_do_zamkniecia(zgloszenie):
         return "termin ostateczny jeszcze nie minął"
     zamknij_z_ocena(zgloszenie, Decimal(0), Decimal(1), KOMENTARZ_BEZ_KODU)

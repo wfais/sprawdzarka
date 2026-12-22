@@ -62,6 +62,7 @@ class FalszywyGitHub:
         self.odebrane = []
         self.porownania = {}
         self.aktywnosci = {}
+        self.glowy = {}                 # repozytorium -> stan galezi glownej (glowa_galezi)
         self.readme_tresc = {}
         self.migawki = []
         self.blad_przy = None
@@ -136,6 +137,9 @@ class FalszywyGitHub:
     def aktywnosc(self, pelna, galaz):
         return iter(self.aktywnosci.get(pelna, []))
 
+    def glowa_galezi(self, pelna, galaz):
+        return self.glowy.get(pelna)
+
     def dostep_studenta(self, pelna, login):
         return ("write", False)
 
@@ -206,7 +210,7 @@ FUNKCJE_KLIENTA = [
     "adres_webhooka", "zdarzenia_aplikacji", "dostawy_webhookow", "dostep_studenta",
     "komentarz_pr", "zamknij_pr", "odbierz_dostep", "zmien_nazwe", "archiwizuj", "usun_repo",
     "pobierz_archiwum", "drzewo_plikow", "recenzja_pr", "chron_galaz", "drzewo_blobow",
-    "sha_galezi", "zezwol_aplikacji_na_galaz", "czy_zawiera", "tresc_bloba",
+    "sha_galezi", "zezwol_aplikacji_na_galaz", "czy_zawiera", "tresc_bloba", "glowa_galezi",
 ]
 FUNKCJE_GIT = ["migawka_startowa", "przygotuj_repo_studenta", "poprawka_startowa", "scal_poprawke"]
 

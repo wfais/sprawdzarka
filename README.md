@@ -77,6 +77,15 @@ i tylko dla plików z kodem (domyślnie `*.py`; zmiana README nie jest spóźnie
 
 Mnożnik to tylko sugestia: decyzję podejmuje prowadzący przy zatwierdzaniu oceny. Każdemu studentowi można ustawić indywidualne terminy.
 
+Sprawdzarka nie polega wyłącznie na powiadomieniach GitHuba. Stan gałęzi `main` każdego repozytorium jest odczytywany
+wprost: zaraz po terminie ostatecznym (grupy albo indywidualnym studenta), przed oceną (ręczną i automatyczną),
+przed wysłaniem oceny i przed zamknięciem pracy bez kodu, a także na żądanie przyciskiem „Zweryfikuj repozytoria”
+(strona grupy) lub „Zweryfikuj repozytorium” (karta studenta). Ocena automatyczna czeka, aż repozytorium zostanie
+sprawdzone po terminie. Gdy w gałęzi jest stan, którego GitHub nie zgłosił (ani powiadomieniem, ani w dzienniku
+aktywności), zapisywane jest wypchnięcie „wykryte po stanie gałęzi”. Jego czas to data commita, ale nie wcześniej niż
+poprzednie sprawdzenie, w którym gałąź wskazywała inny stan. Opis stanu pracy zawiera wtedy uwagę „czas z daty
+commita: sprawdź”. Gdy wpis z GitHuba nadejdzie później, zastępuje wykryty.
+
 Liczą się wyłącznie wypchnięcia z konta studenta (rozpoznawanego po stałym numerze konta GitHub). Zmiany prowadzącego
 (właściciela organizacji) w repozytorium studenta są pomijane i nie zmieniają koloru; na karcie studenta są oznaczone
 jako „pominięte”. Uwagi do kodu najlepiej dawać w pull requeście „Feedback”.
