@@ -25,7 +25,7 @@ Maszyna w Oracle Cloud (procesor ARM, darmowy plan): [serwer-oracle.md](serwer-o
 Na swoim komputerze (Git Bash):
 
 ```bash
-ssh root@srv2095410.hstgr.cloud
+ssh root@srv2308400.hstgr.cloud
 ```
 
 ## 2. Aktualizacja systemu i zapora
@@ -72,7 +72,7 @@ mkdir -p /opt/sprawdzarka-wp/dane
 Klucz aplikacji GitHub skopiuj ze swojego komputera (Git Bash, w katalogu Sprawdzarki):
 
 ```bash
-scp dane/github-app.pem root@srv2095410.hstgr.cloud:/opt/sprawdzarka-wp/dane/github-app.pem
+scp dane/github-app.pem root@srv2308400.hstgr.cloud:/opt/sprawdzarka-wp/dane/github-app.pem
 ```
 
 ## 5. Plik `.env` instancji
@@ -88,8 +88,8 @@ Wartości inne niż na komputerze:
 ```
 DJANGO_SECRET_KEY=<nowy losowy ciąg>
 DJANGO_DEBUG=0
-DJANGO_ALLOWED_HOSTS=srv2095410.hstgr.cloud
-PUBLICZNY_ADRES=https://srv2095410.hstgr.cloud
+DJANGO_ALLOWED_HOSTS=srv2308400.hstgr.cloud
+PUBLICZNY_ADRES=https://srv2308400.hstgr.cloud
 GITHUB_WEBHOOK_SECRET=<nowy losowy ciąg, ten sam wpiszesz w aplikacji GitHub>
 POSTGRES_PASSWORD=<nowy losowy ciąg>
 ADRES_WEB=127.0.0.1
@@ -125,16 +125,16 @@ docker compose up -d
 docker compose logs -f  # po chwili: "certificate obtained successfully", wyjście: Ctrl+C
 ```
 
-Domena musi już wskazywać na serwer (`srv2095410.hstgr.cloud` wskazuje na VPS od początku).
+Domena musi już wskazywać na serwer (`srv2308400.hstgr.cloud` wskazuje na VPS od początku).
 
 ## 8. Aplikacja GitHub
 
 W ustawieniach aplikacji (`https://github.com/organizations/wfais/settings/apps`, Edit):
 
-- **Callback URL**: dodaj `https://srv2095410.hstgr.cloud/auth/github/powrot/` (adres `localhost` możesz zostawić do prób),
-- **Homepage URL**: `https://srv2095410.hstgr.cloud`,
+- **Callback URL**: dodaj `https://srv2308400.hstgr.cloud/auth/github/powrot/` (adres `localhost` możesz zostawić do prób),
+- **Homepage URL**: `https://srv2308400.hstgr.cloud`,
 - **Webhook**: pole **Active** zaznaczone,
-- **Webhook URL**: `https://srv2095410.hstgr.cloud/github/webhook/`,
+- **Webhook URL**: `https://srv2308400.hstgr.cloud/github/webhook/`,
 - **Webhook secret**: ten sam ciąg co `GITHUB_WEBHOOK_SECRET` w `.env` serwera.
 
 Zapisz (Save changes). Potem w zakładce **Permissions & events**, w sekcji **Subscribe to events**, zaznacz **Push**
@@ -144,7 +144,7 @@ W zakładce **Advanced** aplikacji widać dostarczone powiadomienia i odpowiedź
 
 ## 9. Sprawdzenie
 
-1. `https://srv2095410.hstgr.cloud/panel/`, „Zaloguj przez GitHub”.
+1. `https://srv2308400.hstgr.cloud/panel/`, „Zaloguj przez GitHub”.
 2. Restart maszyny: `reboot`, po minucie strona działa jak wcześniej.
 
 Gdyby logowanie przez GitHub nie działało, awaryjnie: w `.env` `PANEL_LOGOWANIE_HASLEM=1`, potem
